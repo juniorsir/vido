@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Release tag (e.g. v1.1.0)'
         required: true
-        default: 'v1.2.0'
+        default: 'v1.3.0'
 
 permissions:
   contents: write
@@ -109,11 +109,10 @@ jobs:
           - **Signing:** ${{ steps.signing.outputs.mode == 'release' && 'Release Keystore' || 'Standard Debug Key (direct sideload build)' }}
 
           ### Highlights
-          - Automatic status-bar notifications for new Vido & yt-dlp updates (\`UpdateNotificationHelper\`) with tap-to-update support
-          - 15-minute cooldown foreground update checks with deduplication & skip tracking
-          - Cleaner Settings UI — pre-linked directly to \`juniorsir/vido\` (removed manual repo input card)
-          - Full R8 keep rules for \`youtubedl-android\` (\`commons-compress\`, \`commons-io\`, \`jackson\`) and \`@raw/ytdlp\`
-          - Real init error reporting and **"Continue without updating"** escape button on failed engine updates
+          - Mandatory **Update Required** dialog flow for newer app & yt-dlp releases with single **Update Now** / **Retry** action
+          - Checks \`canRequestPackageInstalls()\` (auto-refreshing on \`ON_RESUME\`) and opens **Install unknown apps** Settings automatically when needed (with Samsung Auto Blocker guidance)
+          - App updates take priority over \`yt-dlp\` engine update dialogs
+          - Updated UI tests for the new update prompt and forced update dialog flows
           EOF
 
       - name: Publish GitHub Release

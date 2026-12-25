@@ -84,10 +84,7 @@ class NewFeaturesUiTest {
                         sha256Hex = "a".repeat(64),
                         verifiedSource = "SHA256SUMS.txt"
                     ),
-                    onDownloadAndInstall = {},
-                    onViewReleasePage = {},
-                    onDismiss = {},
-                    onSkipVersion = {},
+                    onUpdateNow = {},
                     onInstallVerifiedApk = { installedPath = it }
                 )
             }
@@ -95,8 +92,82 @@ class NewFeaturesUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("app_update_verified_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_update_unknown_apps_hint").assertDoesNotExist()
         composeTestRule.onNodeWithTag("app_update_install_verified_button").performClick()
         assertEquals("/tmp/vido-2.0.0.apk", installedPath)
+    }
+
+    @Test
+    fun `app update prompt guides unknown apps permission when install permission missing`() {
+        val release = GitHubAppRelease(
+            repoSlug = "juniorsir/vido",
+            tagName = "v2.0.0",
+            releaseTitle = "Vido 2.0",
+            releaseNotes = "Notes",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v2.0.0",
+            apkAssetName = "vido-2.0.0.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v2.0.0/vido-2.0.0.apk",
+            apkSizeBytes = 1024L,
+            publishedAt = null,
+            expectedSha256 = "a".repeat(64)
+        )
+        var actionTapped = false
+
+        composeTestRule.setContent {
+            VidoTheme {
+                AppUpdatePromptDialog(
+                    currentVersion = "1.1.1",
+                    release = release,
+                    installState = AppUpdateInstallState.Verified(
+                        apkFilePath = "/tmp/vido-2.0.0.apk",
+                        sha256Hex = "a".repeat(64),
+                        verifiedSource = "SHA256SUMS.txt"
+                    ),
+                    canInstallUnknownApps = false,
+                    onUpdateNow = {},
+                    onInstallVerifiedApk = { actionTapped = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("app_update_unknown_apps_hint").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Allow Install Permission").assertIsDisplayed().performClick()
+        assertEquals(true, actionTapped)
+    }
+
+    @Test
+    fun `app update prompt shows Retry button only on error with no skip or dismiss controls`() {
+        val release = GitHubAppRelease(
+            repoSlug = "juniorsir/vido",
+            tagName = "v2.0.0",
+            releaseTitle = "Vido 2.0",
+            releaseNotes = "Notes",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v2.0.0",
+            apkAssetName = "vido-2.0.0.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v2.0.0/vido-2.0.0.apk",
+            apkSizeBytes = 1024L,
+            publishedAt = null,
+            expectedSha256 = "a".repeat(64)
+        )
+        var retried = false
+
+        composeTestRule.setContent {
+            VidoTheme {
+                AppUpdatePromptDialog(
+                    currentVersion = "1.1.1",
+                    release = release,
+                    installState = AppUpdateInstallState.Failed("Connection lost"),
+                    onUpdateNow = { retried = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("app_update_skip_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_update_not_now_button").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        assertEquals(true, retried)
     }
 
     @Test

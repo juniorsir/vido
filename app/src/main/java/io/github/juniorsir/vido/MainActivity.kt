@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
@@ -430,24 +431,33 @@ private fun VidoAppScaffold(
     }
 
     if (!showSplashOverlay && termsAccepted == true) {
-        ForcedUpdateDialog(
-            candidate = pendingUpdate,
-            updateState = updateState,
-            onUpdateClick = mainViewModel::installRequiredUpdate,
-            onDismissOnError = mainViewModel::dismissFailedRequiredUpdate
-        )
-
         val releasePrompt = appUpdatePrompt
-        if (pendingUpdate == null && releasePrompt != null) {
+        if (releasePrompt != null) {
+            var canInstallUnknownApps by remember {
+                mutableStateOf(context.packageManager.canRequestPackageInstalls())
+            }
+            val dialogLifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(dialogLifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        canInstallUnknownApps = context.packageManager.canRequestPackageInstalls()
+                    }
+                }
+                dialogLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    dialogLifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
             AppUpdatePromptDialog(
                 currentVersion = releasePrompt.currentVersion,
                 release = releasePrompt.release,
                 installState = appUpdateInstallState,
-                onDownloadAndInstall = { release ->
+                canInstallUnknownApps = canInstallUnknownApps,
+                onUpdateNow = { release ->
                     if (!release.apkDownloadUrl.isNullOrBlank()) {
                         mainViewModel.downloadAndVerifyAppUpdate(release)
                     } else {
-                        mainViewModel.dismissAppUpdatePrompt()
                         runCatching {
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.installActionUrl)).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -457,6 +467,26 @@ private fun VidoAppScaffold(
                     }
                 },
                 onInstallVerifiedApk = { apkPath ->
+                    if (!context.packageManager.canRequestPackageInstalls()) {
+                        runCatching {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(settingsIntent)
+                        }.onFailure {
+                            runCatching {
+                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(releasePrompt.release.releasePageUrl)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(fallback)
+                            }
+                        }
+                        return@AppUpdatePromptDialog
+                    }
+
                     val apkFile = File(apkPath)
                     if (apkFile.exists()) {
                         runCatching {
@@ -479,19 +509,13 @@ private fun VidoAppScaffold(
                             }
                         }
                     }
-                    mainViewModel.dismissAppUpdatePrompt()
-                },
-                onViewReleasePage = { release ->
-                    mainViewModel.dismissAppUpdatePrompt()
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.releasePageUrl)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    }
-                },
-                onDismiss = mainViewModel::dismissAppUpdatePrompt,
-                onSkipVersion = mainViewModel::skipAppReleaseVersion
+                }
+            )
+        } else {
+            ForcedUpdateDialog(
+                candidate = pendingUpdate,
+                updateState = updateState,
+                onUpdateClick = mainViewModel::installRequiredUpdate
             )
         }
     }

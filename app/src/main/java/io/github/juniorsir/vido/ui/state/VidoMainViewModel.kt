@@ -421,14 +421,6 @@ class VidoMainViewModel @Inject constructor(
         }
     }
 
-    fun dismissFailedRequiredUpdate() {
-        if (_updateState.value is UpdateCheckResult.Failed) {
-            updateNotificationHelper.cancelYtDlpUpdateNotification()
-            _pendingUpdate.value = null
-            _updateState.value = UpdateCheckResult.Idle
-        }
-    }
-
     fun saveGithubReleaseRepo(rawInput: String) {
         val cleaned = GitHubAppUpdateManager.normalizeRepoSlug(rawInput) ?: rawInput.trim()
         viewModelScope.launch {
@@ -480,11 +472,9 @@ class VidoMainViewModel @Inject constructor(
 
             when (result) {
                 is AppReleaseState.UpdateAvailable -> {
-                    val skipped = prefs.skippedAppReleaseTag
-                    if (userInitiated || skipped != result.release.tagName) {
-                        _appUpdatePrompt.value = result
-                    }
-                    if (!userInitiated && shouldNotifyUpdate(result.release.tagName, prefs.lastNotifiedAppTag, skipped)) {
+                    // All newer app releases are mandatory — ignore any legacy skipped tag.
+                    _appUpdatePrompt.value = result
+                    if (!userInitiated && shouldNotifyUpdate(result.release.tagName, prefs.lastNotifiedAppTag)) {
                         val posted = updateNotificationHelper.notifyAppUpdateAvailable(result.release)
                         if (posted) {
                             preferencesDataStore.updateLastNotifiedAppTag(result.release.tagName)
@@ -512,16 +502,6 @@ class VidoMainViewModel @Inject constructor(
         _appUpdatePrompt.value = current
     }
 
-    fun dismissAppUpdatePrompt() {
-        if (_appUpdateInstallState.value is AppUpdateInstallState.Downloading ||
-            _appUpdateInstallState.value is AppUpdateInstallState.Verifying
-        ) {
-            return
-        }
-        _appUpdatePrompt.value = null
-        _appUpdateInstallState.value = AppUpdateInstallState.Idle
-    }
-
     fun downloadAndVerifyAppUpdate(release: GitHubAppRelease) {
         if (appUpdateDownloadJob?.isActive == true) return
         updateNotificationHelper.cancelAppUpdateNotification()
@@ -539,17 +519,6 @@ class VidoMainViewModel @Inject constructor(
             } else if (finalState is AppUpdateInstallState.VerificationFailed) {
                 _snackbarEvents.tryEmit("Update verification failed — file discarded")
             }
-        }
-    }
-
-    fun skipAppReleaseVersion(tagName: String) {
-        _appUpdatePrompt.value = null
-        _appUpdateInstallState.value = AppUpdateInstallState.Idle
-        updateNotificationHelper.cancelAppUpdateNotification()
-        viewModelScope.launch {
-            preferencesDataStore.updateSkippedAppReleaseTag(tagName)
-            preferencesDataStore.updateLastNotifiedAppTag(tagName)
-            _snackbarEvents.tryEmit("Skipped release $tagName")
         }
     }
 

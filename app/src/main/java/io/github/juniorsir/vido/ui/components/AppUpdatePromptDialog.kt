@@ -1,5 +1,6 @@
 package io.github.juniorsir.vido.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,11 +10,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Warning
@@ -23,52 +24,86 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.juniorsir.vido.R
 import io.github.juniorsir.vido.core.model.AppUpdateInstallState
 import io.github.juniorsir.vido.core.model.GitHubAppRelease
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.ui.theme.VidoIcons
+import io.github.juniorsir.vido.ui.theme.VidoMotion
 
+/**
+ * Non-dismissible mandatory app-update dialog with a single primary action button.
+ * No skip or dismiss controls are shown; users must update to continue using Vido.
+ */
 @Composable
 fun AppUpdatePromptDialog(
     currentVersion: String,
     release: GitHubAppRelease,
-    onDownloadAndInstall: (GitHubAppRelease) -> Unit,
-    onViewReleasePage: (GitHubAppRelease) -> Unit,
-    onDismiss: () -> Unit,
-    onSkipVersion: (String) -> Unit,
+    onUpdateNow: (GitHubAppRelease) -> Unit,
     installState: AppUpdateInstallState = AppUpdateInstallState.Idle,
-    onInstallVerifiedApk: (String) -> Unit = {}
+    onInstallVerifiedApk: (String) -> Unit = {},
+    canInstallUnknownApps: Boolean = true
 ) {
-    val isBusy = installState is AppUpdateInstallState.Downloading || installState is AppUpdateInstallState.Verifying
+    val hasDirectApk = !release.apkDownloadUrl.isNullOrBlank()
+    val isFailure = installState is AppUpdateInstallState.Failed ||
+        installState is AppUpdateInstallState.VerificationFailed
 
-    Dialog(onDismissRequest = { if (!isBusy) onDismiss() }) {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val dialogAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = VidoMotion.fluidTween(VidoMotion.DURATION_MEDIUM),
+        label = "app_update_dialog_alpha"
+    )
+    val dialogScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = VidoMotion.fluidSpring(),
+        label = "app_update_dialog_scale"
+    )
+
+    Dialog(
+        onDismissRequest = { /* Mandatory update — cannot dismiss */ },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    alpha = dialogAlpha
+                    scaleX = dialogScale
+                    scaleY = dialogScale
+                }
                 .testTag("app_update_prompt_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -79,7 +114,7 @@ fun AppUpdatePromptDialog(
                 )
                 Text(
                     text = stringResource(R.string.app_update_dialog_title),
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
@@ -88,33 +123,18 @@ fun AppUpdatePromptDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    MonoBadge(text = "v$currentVersion -> ${release.tagName}")
+                    MonoBadge(text = "v$currentVersion → ${release.tagName}")
                     val sizeBytes = release.apkSizeBytes
                     if (sizeBytes != null && sizeBytes > 0L) {
                         MonoBadge(text = MediaUtils.formatBytes(sizeBytes))
                     }
                 }
-                if (release.hasChecksumSource) {
-                    MonoBadge(text = "SHA-256 check enabled")
-                } else if (!release.apkDownloadUrl.isNullOrBlank()) {
-                    MonoBadge(text = "No SHA-256 published")
-                }
-
                 Text(
                     text = stringResource(R.string.app_update_dialog_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-
-                if (!release.apkAssetName.isNullOrBlank()) {
-                    Text(
-                        text = release.apkAssetName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center
-                    )
-                }
 
                 if (release.releaseNotes.isNotBlank() && installState is AppUpdateInstallState.Idle) {
                     Surface(
@@ -145,7 +165,9 @@ fun AppUpdatePromptDialog(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth().testTag("app_update_downloading_card")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_update_downloading_card")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -165,11 +187,17 @@ fun AppUpdatePromptDialog(
                                 if (installState.totalBytes != null && installState.totalBytes > 0L) {
                                     LinearProgressIndicator(
                                         progress = { (installState.progressPercent / 100f).coerceIn(0f, 1f) },
-                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
                                     )
                                 } else {
                                     LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
                                     )
                                 }
                             }
@@ -180,7 +208,9 @@ fun AppUpdatePromptDialog(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth().testTag("app_update_verifying_card")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_update_verifying_card")
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -197,7 +227,9 @@ fun AppUpdatePromptDialog(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth().testTag("app_update_verified_card")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_update_verified_card")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -226,13 +258,32 @@ fun AppUpdatePromptDialog(
                                 )
                             }
                         }
+                        if (!canInstallUnknownApps) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("app_update_unknown_apps_hint")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.app_update_unknown_apps_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
                     }
                     is AppUpdateInstallState.VerificationFailed -> {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.onBackground),
-                            modifier = Modifier.fillMaxWidth().testTag("app_update_verify_failed_card")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("app_update_verify_failed_card")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -288,7 +339,7 @@ fun AppUpdatePromptDialog(
                     AppUpdateInstallState.Idle -> Unit
                 }
 
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(4.dp))
 
                 when (installState) {
                     is AppUpdateInstallState.Verified -> {
@@ -301,10 +352,16 @@ fun AppUpdatePromptDialog(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("app_update_install_verified_button")
                         ) {
-                            Text(stringResource(R.string.app_update_install_verified))
+                            Text(
+                                if (canInstallUnknownApps) {
+                                    stringResource(R.string.app_update_install_verified)
+                                } else {
+                                    stringResource(R.string.app_update_allow_install_button)
+                                }
+                            )
                         }
                     }
                     is AppUpdateInstallState.Downloading,
@@ -313,10 +370,12 @@ fun AppUpdatePromptDialog(
                             onClick = {},
                             enabled = false,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
                             Text(
                                 if (installState is AppUpdateInstallState.Verifying) "Verifying…" else "Downloading…"
                             )
@@ -324,7 +383,7 @@ fun AppUpdatePromptDialog(
                     }
                     else -> {
                         Button(
-                            onClick = { onDownloadAndInstall(release) },
+                            onClick = { onUpdateNow(release) },
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -332,60 +391,17 @@ fun AppUpdatePromptDialog(
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("app_update_download_button")
                         ) {
                             Text(
-                                if (release.hasChecksumSource && !release.apkDownloadUrl.isNullOrBlank()) {
-                                    stringResource(R.string.app_update_verify_download)
-                                } else {
-                                    stringResource(R.string.app_update_download_install)
+                                when {
+                                    isFailure -> stringResource(R.string.app_update_retry)
+                                    hasDirectApk -> stringResource(R.string.app_update_now)
+                                    else -> stringResource(R.string.app_update_open_release_page)
                                 }
                             )
                         }
-                    }
-                }
-
-                if (!release.apkDownloadUrl.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = { onViewReleasePage(release) },
-                        enabled = !isBusy,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("app_update_release_page_button")
-                    ) {
-                        Text(stringResource(R.string.app_update_view_github))
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = { onSkipVersion(release.tagName) },
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("app_update_skip_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_update_skip_version),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("app_update_not_now_button")
-                    ) {
-                        Text(stringResource(R.string.app_update_not_now))
                     }
                 }
             }

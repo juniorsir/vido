@@ -357,7 +357,7 @@ class QueueNavigationTest {
     }
 
     @Test
-    fun `ForcedUpdateDialog shows continue without updating button only on error and invokes callback`() {
+    fun `ForcedUpdateDialog blocks on error with Retry button only`() {
         val candidate = UpdateCheckResult.UpdateAvailable(
             currentVersion = "2026.01.01",
             latestVersion = "2026.02.01",
@@ -365,20 +365,21 @@ class QueueNavigationTest {
             sha256Url = "https://example.org/SHA2-256SUMS",
             releaseNotesUrl = "https://example.org/release"
         )
-        var dismissed = false
+        var retried = false
         composeRule.setContent {
             VidoTheme {
                 ForcedUpdateDialog(
                     candidate = candidate,
                     updateState = UpdateCheckResult.Failed("Network timeout"),
-                    onUpdateClick = {},
-                    onDismissOnError = { dismissed = true }
+                    onUpdateClick = { retried = true }
                 )
             }
         }
         composeRule.onNodeWithTag("forced_update_dialog").assertExists()
-        composeRule.onNodeWithTag("dismiss_failed_update_button").assertExists().performClick()
-        assertTrue(dismissed)
+        composeRule.onNodeWithTag("dismiss_failed_update_button").assertDoesNotExist()
+        composeRule.onNodeWithText("Retry").assertExists()
+        composeRule.onNodeWithTag("unified_update_button").performClick()
+        assertTrue(retried)
         assertEquals(io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO, AppPreferences().githubReleaseRepo)
     }
 
@@ -472,45 +473,38 @@ class QueueNavigationTest {
     }
 
     @Test
-    fun `AppUpdatePromptDialog asks user and dispatches Download and Install or Skip`() {
+    fun `AppUpdatePromptDialog shows single mandatory Update Now button without Skip or Not now`() {
         val release = GitHubAppRelease(
-            repoSlug = "octocat/vido",
+            repoSlug = "juniorsir/vido",
             tagName = "v1.2.0",
             releaseTitle = "Vido 1.2.0",
             releaseNotes = "Bug fixes and faster format inspection.",
-            releasePageUrl = "https://github.com/octocat/vido/releases/tag/v1.2.0",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v1.2.0",
             apkAssetName = "vido-1.2.0-arm64-v8a.apk",
-            apkDownloadUrl = "https://github.com/octocat/vido/releases/download/v1.2.0/vido-1.2.0-arm64-v8a.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v1.2.0/vido-1.2.0-arm64-v8a.apk",
             apkSizeBytes = 42L * 1024L * 1024L,
             publishedAt = null
         )
-        var downloaded = false
-        var viewedPage = false
-        var skippedTag: String? = null
-        var dismissed = false
+        var updated = false
 
         composeRule.setContent {
             VidoTheme {
                 AppUpdatePromptDialog(
-                    currentVersion = "1.0.0",
+                    currentVersion = "1.1.1",
                     release = release,
-                    onDownloadAndInstall = { downloaded = true },
-                    onViewReleasePage = { viewedPage = true },
-                    onDismiss = { dismissed = true },
-                    onSkipVersion = { skippedTag = it }
+                    onUpdateNow = { updated = true }
                 )
             }
         }
 
         composeRule.onNodeWithTag("app_update_prompt_dialog").assertExists()
+        composeRule.onNodeWithText("Update Required").assertExists()
+        composeRule.onNodeWithText("Update Now").assertExists()
+        composeRule.onNodeWithTag("app_update_skip_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("app_update_not_now_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("app_update_release_page_button").assertDoesNotExist()
         composeRule.onNodeWithTag("app_update_download_button").performScrollTo().performClick()
-        assertTrue(downloaded)
-        composeRule.onNodeWithTag("app_update_release_page_button").performScrollTo().performClick()
-        assertTrue(viewedPage)
-        composeRule.onNodeWithTag("app_update_skip_button").performScrollTo().performClick()
-        assertTrue(skippedTag == "v1.2.0")
-        composeRule.onNodeWithTag("app_update_not_now_button").performScrollTo().performClick()
-        assertTrue(dismissed)
+        assertTrue(updated)
     }
 
     @Test

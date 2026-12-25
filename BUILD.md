@@ -3,7 +3,7 @@
 ## Toolchain Requirements
 
 - **Package ID / Namespace**: `io.github.juniorsir.vido`
-- **Version**: `1.2.0` (`versionCode = 4`)
+- **Version**: `1.3.0` (`versionCode = 5`)
 - **JDK**: 21+ (required by Robolectric API 36 tests)
 - **Gradle**: Wrapper pinned in `gradle/wrapper/gradle-wrapper.properties`
 - **AGP**: `9.1.1` (built-in Kotlin support)

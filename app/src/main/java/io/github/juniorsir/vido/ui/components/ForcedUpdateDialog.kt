@@ -13,12 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,24 +28,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.juniorsir.vido.R
 import io.github.juniorsir.vido.core.model.UpdateCheckResult
 import io.github.juniorsir.vido.ui.theme.VidoIcons
 import io.github.juniorsir.vido.ui.theme.VidoMotion
 
 /**
- * Non-dismissible forced-update dialog shown ONLY when a newer update is available.
+ * Non-dismissible mandatory engine-update dialog matching [AppUpdatePromptDialog].
  * Single unified action button updates the engine and triggers an automatic app restart.
  */
 @Composable
 fun ForcedUpdateDialog(
     candidate: UpdateCheckResult.UpdateAvailable?,
     updateState: UpdateCheckResult,
-    onUpdateClick: () -> Unit,
-    onDismissOnError: (() -> Unit)? = null
+    onUpdateClick: () -> Unit
 ) {
     if (candidate == null) return
     val shouldShow = updateState is UpdateCheckResult.UpdateAvailable ||
@@ -107,9 +107,10 @@ fun ForcedUpdateDialog(
                     text = when {
                         isUpdated -> "Update Complete"
                         isUpdating -> "Updating Vido"
-                        else -> "Update Required"
+                        else -> stringResource(R.string.app_update_dialog_title)
                     },
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
@@ -117,7 +118,7 @@ fun ForcedUpdateDialog(
                 when {
                     isUpdated -> {
                         Text(
-                            text = "Restarting app to apply the update...",
+                            text = "Restarting app to apply the update…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -125,7 +126,7 @@ fun ForcedUpdateDialog(
                     }
                     isUpdating -> {
                         Text(
-                            text = (updateState as UpdateCheckResult.Updating).stage,
+                            text = updateState.stage,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -140,16 +141,24 @@ fun ForcedUpdateDialog(
                         )
                     }
                     errorText != null -> {
-                        Text(
-                            text = errorText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = errorText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                     else -> {
                         Text(
-                            text = "A newer update is available. Update now to continue; the app will restart automatically once finished.",
+                            text = "A newer engine update is required to continue. Vido will restart automatically once finished.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -175,21 +184,12 @@ fun ForcedUpdateDialog(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(if (isUpdated) "Restarting..." else "Updating...")
+                        Text(if (isUpdated) "Restarting…" else "Updating…")
                     } else {
-                        Text(if (errorText != null) "Retry Update" else "Update")
-                    }
-                }
-
-                if (errorText != null && onDismissOnError != null) {
-                    TextButton(
-                        onClick = onDismissOnError,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("dismiss_failed_update_button")
-                    ) {
-                        Text("Continue without updating")
+                        Text(
+                            if (errorText != null) stringResource(R.string.app_update_retry)
+                            else stringResource(R.string.app_update_now)
+                        )
                     }
                 }
             }

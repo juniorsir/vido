@@ -60,14 +60,14 @@
     <string name="settings_on_device_title">On-Device &amp; Zero-Server Proof</string>
     <string name="settings_on_device_subtitle">Inspect local components &amp; verify zero remote servers</string>
 
-    <string name="app_update_dialog_title">New Version Available</string>
-    <string name="app_update_dialog_subtitle">A new GitHub release of Vido is ready. APKs are verified against their SHA-256 checksum before installing.</string>
-    <string name="app_update_download_install">Download &amp; Install</string>
-    <string name="app_update_verify_download">Verify &amp; Download</string>
+    <string name="app_update_dialog_title">Update Required</string>
+    <string name="app_update_dialog_subtitle">A newer version of Vido is required to continue. Your download is verified with SHA-256 before installing.</string>
+    <string name="app_update_now">Update Now</string>
+    <string name="app_update_retry">Retry</string>
+    <string name="app_update_open_release_page">Open Release Page</string>
     <string name="app_update_install_verified">Install Verified APK</string>
-    <string name="app_update_view_github">View release page</string>
-    <string name="app_update_not_now">Not now</string>
-    <string name="app_update_skip_version">Skip version</string>
+    <string name="app_update_allow_install_button">Allow Install Permission</string>
+    <string name="app_update_unknown_apps_hint">Turn on \"Install unknown apps\" for Vido to install this verified update. On Samsung phones, if it is still blocked, check Settings → Security and privacy → Auto Blocker.</string>
 
     <string name="settings_auto_free_ffmpeg_title">Auto-free FFmpeg after jobs</string>
     <string name="settings_auto_free_ffmpeg_subtitle">Reclaims ~93 MB of unpacked FFmpeg files once downloads or Media Tools finish; re-unpacks on demand</string>
