@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.github.juniorsir.vido.BuildConfig
@@ -51,6 +52,10 @@ class PreferencesDataStore @Inject constructor(
         val SPONSOR_BLOCK_CATEGORIES = stringPreferencesKey("sponsor_block_categories")
         val AUTO_FREE_FFMPEG = booleanPreferencesKey("auto_free_ffmpeg")
         val SITE_PRESETS = stringPreferencesKey("site_presets")
+        val LAST_APP_UPDATE_CHECK_MS = longPreferencesKey("last_app_update_check_ms")
+        val LAST_YTDLP_UPDATE_CHECK_MS = longPreferencesKey("last_ytdlp_update_check_ms")
+        val LAST_NOTIFIED_APP_TAG = stringPreferencesKey("last_notified_app_tag")
+        val LAST_NOTIFIED_YTDLP_TAG = stringPreferencesKey("last_notified_ytdlp_tag")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.vidoPrefsDataStore.data.map { prefs ->
@@ -80,13 +85,17 @@ class PreferencesDataStore @Inject constructor(
             filenameTemplate = prefs[Keys.FILENAME_TEMPLATE] ?: "{title} [{resolution}]",
             authorizedUseAcknowledged = prefs[Keys.AUTHORIZED_ACK] ?: false,
             cookiesEnabled = prefs[Keys.COOKIES_ENABLED] ?: true,
-            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO]?.ifBlank { null } ?: BuildConfig.DEFAULT_GITHUB_REPO,
+            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO]?.takeIf { it.isNotBlank() } ?: BuildConfig.DEFAULT_GITHUB_REPO,
             autoCheckAppUpdates = prefs[Keys.AUTO_CHECK_APP_UPDATES] ?: true,
             skippedAppReleaseTag = prefs[Keys.SKIPPED_APP_RELEASE_TAG],
             sponsorBlockEnabled = prefs[Keys.SPONSOR_BLOCK_ENABLED] ?: false,
             sponsorBlockCategories = parsedSb,
             autoFreeFfmpeg = prefs[Keys.AUTO_FREE_FFMPEG] ?: false,
-            sitePresets = SitePreset.parseList(prefs[Keys.SITE_PRESETS])
+            sitePresets = SitePreset.parseList(prefs[Keys.SITE_PRESETS]),
+            lastAppUpdateCheckMs = prefs[Keys.LAST_APP_UPDATE_CHECK_MS] ?: 0L,
+            lastYtDlpUpdateCheckMs = prefs[Keys.LAST_YTDLP_UPDATE_CHECK_MS] ?: 0L,
+            lastNotifiedAppTag = prefs[Keys.LAST_NOTIFIED_APP_TAG],
+            lastNotifiedYtDlpTag = prefs[Keys.LAST_NOTIFIED_YTDLP_TAG]
         )
     }
 
@@ -133,6 +142,20 @@ class PreferencesDataStore @Inject constructor(
     suspend fun updateSitePresets(presets: List<SitePreset>) = edit {
         val sorted = presets.distinctBy { it.domain }.sortedBy { it.domain }
         if (sorted.isEmpty()) it.remove(Keys.SITE_PRESETS) else it[Keys.SITE_PRESETS] = SitePreset.serializeList(sorted)
+    }
+    suspend fun updateLastAppUpdateCheckMs(timestampMs: Long) = edit {
+        it[Keys.LAST_APP_UPDATE_CHECK_MS] = timestampMs.coerceAtLeast(0L)
+    }
+    suspend fun updateLastYtDlpUpdateCheckMs(timestampMs: Long) = edit {
+        it[Keys.LAST_YTDLP_UPDATE_CHECK_MS] = timestampMs.coerceAtLeast(0L)
+    }
+    suspend fun updateLastNotifiedAppTag(tag: String?) = edit {
+        val cleaned = tag?.trim().orEmpty()
+        if (cleaned.isEmpty()) it.remove(Keys.LAST_NOTIFIED_APP_TAG) else it[Keys.LAST_NOTIFIED_APP_TAG] = cleaned
+    }
+    suspend fun updateLastNotifiedYtDlpTag(tag: String?) = edit {
+        val cleaned = tag?.trim().orEmpty()
+        if (cleaned.isEmpty()) it.remove(Keys.LAST_NOTIFIED_YTDLP_TAG) else it[Keys.LAST_NOTIFIED_YTDLP_TAG] = cleaned
     }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

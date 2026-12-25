@@ -463,5 +463,9 @@ data class AppPreferences(
     val sponsorBlockEnabled: Boolean = false,
     val sponsorBlockCategories: Set<SponsorBlockCategory> = SponsorBlockCategory.defaultSelection,
     val autoFreeFfmpeg: Boolean = false,
-    val sitePresets: List<SitePreset> = emptyList()
+    val sitePresets: List<SitePreset> = emptyList(),
+    val lastAppUpdateCheckMs: Long = 0L,
+    val lastYtDlpUpdateCheckMs: Long = 0L,
+    val lastNotifiedAppTag: String? = null,
+    val lastNotifiedYtDlpTag: String? = null
 )

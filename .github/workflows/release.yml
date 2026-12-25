@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Release tag (e.g. v1.1.0)'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -109,10 +109,11 @@ jobs:
           - **Signing:** ${{ steps.signing.outputs.mode == 'release' && 'Release Keystore' || 'Standard Debug Key (direct sideload build)' }}
 
           ### Highlights
-          - Clean package branding (\`io.github.juniorsir.vido\`) and updated release build (\`v1.1.0\`)
-          - Pre-linked to \`juniorsir/vido\` for automatic in-app GitHub Releases updates with SHA-256 verification
-          - Added \`REQUEST_INSTALL_PACKAGES\` so verified APK updates open the Android installer directly
-          - Removed unused template files, plugins, and legacy \`armeabi-v7a\` native stub
+          - Automatic status-bar notifications for new Vido & yt-dlp updates (\`UpdateNotificationHelper\`) with tap-to-update support
+          - 15-minute cooldown foreground update checks with deduplication & skip tracking
+          - Cleaner Settings UI — pre-linked directly to \`juniorsir/vido\` (removed manual repo input card)
+          - Full R8 keep rules for \`youtubedl-android\` (\`commons-compress\`, \`commons-io\`, \`jackson\`) and \`@raw/ytdlp\`
+          - Real init error reporting and **"Continue without updating"** escape button on failed engine updates
           EOF
 
       - name: Publish GitHub Release

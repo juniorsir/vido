@@ -14,13 +14,13 @@
     <!-- Recover interrupted queue state cleanly after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
-    <!-- Install SHA-256 verified app updates downloaded from GitHub Releases -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
     <!-- Legacy MediaStore write fallback strictly capped to Android 9 (API 28) -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+
+    <!-- Direct Android package installer prompt for SHA-256 verified GitHub Release APKs -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".VidoApplication"

@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
@@ -348,8 +349,37 @@ class QueueNavigationTest {
             }
         }
         composeRule.onNodeWithTag("forced_update_dialog").assertExists()
+        composeRule.onNodeWithText("2026.02.01", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("unknown", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("unified_update_button").performClick()
         assertTrue(clicked)
+        composeRule.onNodeWithTag("dismiss_failed_update_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun `ForcedUpdateDialog shows continue without updating button only on error and invokes callback`() {
+        val candidate = UpdateCheckResult.UpdateAvailable(
+            currentVersion = "2026.01.01",
+            latestVersion = "2026.02.01",
+            downloadUrl = "https://example.org/yt-dlp",
+            sha256Url = "https://example.org/SHA2-256SUMS",
+            releaseNotesUrl = "https://example.org/release"
+        )
+        var dismissed = false
+        composeRule.setContent {
+            VidoTheme {
+                ForcedUpdateDialog(
+                    candidate = candidate,
+                    updateState = UpdateCheckResult.Failed("Network timeout"),
+                    onUpdateClick = {},
+                    onDismissOnError = { dismissed = true }
+                )
+            }
+        }
+        composeRule.onNodeWithTag("forced_update_dialog").assertExists()
+        composeRule.onNodeWithTag("dismiss_failed_update_button").assertExists().performClick()
+        assertTrue(dismissed)
+        assertEquals(io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO, AppPreferences().githubReleaseRepo)
     }
 
     @Test
@@ -484,8 +514,7 @@ class QueueNavigationTest {
     }
 
     @Test
-    fun `SettingsScreen passes entered GitHub repo to check button`() {
-        var checkedRepo: String? = null
+    fun `SettingsScreen hides manual GitHub app update card`() {
         composeRule.setContent {
             VidoTheme {
                 SettingsScreen(
@@ -504,19 +533,13 @@ class QueueNavigationTest {
                     onDefaultVideoContainerChange = {},
                     onDefaultAudioFormatChange = {},
                     onFilenameTemplateChange = {},
-                    onOpenToolbox = {},
-                    onCheckAppUpdateNow = { checkedRepo = it }
+                    onOpenToolbox = {}
                 )
             }
         }
 
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_github_repo_input"))
-        composeRule.onNodeWithTag("settings_github_repo_input").performTextReplacement("octocat/vido")
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_check_app_update_button"))
-        composeRule.onNodeWithTag("settings_check_app_update_button").performClick()
-        assertTrue(checkedRepo == "octocat/vido")
+        composeRule.onNodeWithTag("settings_github_repo_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_check_app_update_button").assertDoesNotExist()
     }
 
     @Test

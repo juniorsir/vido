@@ -211,9 +211,9 @@ class YtDlpManager @Inject constructor(
                 true
             } catch (e: Throwable) {
                 ytDlpInitialized = false
-                val reason = "${e::class.java.simpleName}: ${e.message ?: "unknown error"}"
-                lastInitError = reason
-                diagnostics.log("yt-dlp", "ERROR", "YoutubeDL init failed: $reason")
+                val detail = "${e::class.java.simpleName}: ${e.message ?: "unknown error"}"
+                lastInitError = detail
+                diagnostics.log("yt-dlp", "ERROR", "YoutubeDL init failed: $detail")
                 false
             }
         }
@@ -706,7 +706,7 @@ class YtDlpManager @Inject constructor(
 
         if (!initYoutubeDl()) {
             val detail = lastInitError?.let { " ($it)" }.orEmpty()
-            return@withContext UpdateCheckResult.Failed("Failed to initialize yt-dlp engine before updating$detail.")
+            return@withContext UpdateCheckResult.Failed("Failed to initialize yt-dlp engine before updating.$detail")
         }
 
         val targetDir = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp")
@@ -717,11 +717,13 @@ class YtDlpManager @Inject constructor(
         return@withContext try {
             if (!targetDir.exists()) targetDir.mkdirs()
 
-            val userAgent = "Vido-Android/${BuildConfig.VERSION_NAME}"
             onStage("Fetching official SHA2-256SUMS")
             val expectedSha = candidate.sha256Url?.let { url ->
                 okHttpClient.newCall(
-                    Request.Builder().url(url).header("User-Agent", userAgent).build()
+                    Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Vido-Android/${BuildConfig.VERSION_NAME}")
+                        .build()
                 ).execute().use { resp ->
                     if (!resp.isSuccessful) null
                     else resp.body?.string()?.lineSequence()
@@ -735,9 +737,12 @@ class YtDlpManager @Inject constructor(
                 return@withContext UpdateCheckResult.Failed("Refusing unverified update: SHA-256 checksum unavailable.")
             }
 
-            onStage("Downloading yt-dlp ${candidate.latestVersion}")
+            onStage("Downloading engine update")
             okHttpClient.newCall(
-                Request.Builder().url(candidate.downloadUrl).header("User-Agent", userAgent).build()
+                Request.Builder()
+                    .url(candidate.downloadUrl)
+                    .header("User-Agent", "Vido-Android/${BuildConfig.VERSION_NAME}")
+                    .build()
             ).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Failed("Download failed (HTTP ${resp.code})")

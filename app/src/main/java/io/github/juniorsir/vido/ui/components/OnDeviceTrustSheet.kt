@@ -289,7 +289,7 @@ fun OnDeviceTrustSheet(
                     )
                     LedgerPointRow(
                         title = "Public GitHub Releases only for updates",
-                        detail = "Checks api.github.com for yt-dlp and official Vido releases (SHA-256 verified before install)."
+                        detail = "Checks api.github.com only for yt-dlp updates or your configured GitHub repo. App updates from GitHub Releases are SHA-256 verified before install."
                     )
                     LedgerPointRow(
                         title = "No remote binary downloads or analytics",

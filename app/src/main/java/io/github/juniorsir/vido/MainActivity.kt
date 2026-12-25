@@ -55,6 +55,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -108,8 +112,10 @@ import io.github.juniorsir.vido.ui.screens.SettingsScreen
 import io.github.juniorsir.vido.ui.screens.StreamPlayerScreen
 import io.github.juniorsir.vido.ui.screens.TermsAndConditionsScreen
 import io.github.juniorsir.vido.ui.screens.ToolboxScreen
+import io.github.juniorsir.vido.service.UpdateNotificationHelper
 import io.github.juniorsir.vido.ui.state.ExtractionUiState
 import io.github.juniorsir.vido.ui.state.ToolboxViewModel
+import io.github.juniorsir.vido.ui.state.UpdateNotificationAction
 import io.github.juniorsir.vido.ui.state.VidoMainViewModel
 import io.github.juniorsir.vido.ui.theme.VidoMotion
 import io.github.juniorsir.vido.ui.theme.VidoTheme
@@ -122,11 +128,18 @@ private data class SharedPayload(
     val candidates: List<String?>
 )
 
+private data class PendingUpdateAction(
+    val id: Long,
+    val action: UpdateNotificationAction
+)
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val sharedEventCounter = AtomicLong(0L)
     private val sharedPayloadFlow = MutableStateFlow<SharedPayload?>(null)
+    private val updateActionCounter = AtomicLong(0L)
+    private val updateActionFlow = MutableStateFlow<PendingUpdateAction?>(null)
 
     @Volatile private var keepSplashOnScreen = true
 
@@ -155,6 +168,7 @@ class MainActivity : ComponentActivity() {
         )
         if (savedInstanceState == null) {
             captureShareIntent(intent)
+            captureUpdateNotificationIntent(intent)
         }
 
         setContent {
@@ -169,8 +183,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Re-check for both app & yt-dlp updates on every cold start and foreground resume (cooldown-gated)
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, termsAccepted) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_START && termsAccepted == true) {
+                        mainViewModel.onAppForegrounded()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                if (termsAccepted == true && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    mainViewModel.onAppForegrounded()
+                }
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
+
             var showAnimatedSplash by rememberSaveable {
-                mutableStateOf(savedInstanceState == null && intent?.action != Intent.ACTION_SEND)
+                mutableStateOf(
+                    savedInstanceState == null &&
+                        intent?.action != Intent.ACTION_SEND &&
+                        parseUpdateNotificationAction(intent) == null
+                )
             }
 
             val sharedPayload by sharedPayloadFlow.collectAsStateWithLifecycle()
@@ -179,6 +214,15 @@ class MainActivity : ComponentActivity() {
                 showAnimatedSplash = false
                 mainViewModel.handleSharedContent(payload.candidates)
                 sharedPayloadFlow.value = null
+            }
+
+            val pendingUpdateAction by updateActionFlow.collectAsStateWithLifecycle()
+            LaunchedEffect(pendingUpdateAction?.id, termsAccepted) {
+                val payload = pendingUpdateAction ?: return@LaunchedEffect
+                if (termsAccepted != true) return@LaunchedEffect
+                showAnimatedSplash = false
+                mainViewModel.handleUpdateNotificationAction(payload.action)
+                updateActionFlow.value = null
             }
 
             // Runtime POST_NOTIFICATIONS permission on Android 13+
@@ -229,6 +273,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
+        captureUpdateNotificationIntent(intent)
+    }
+
+    private fun captureUpdateNotificationIntent(intent: Intent?) {
+        val action = parseUpdateNotificationAction(intent) ?: return
+        updateActionFlow.value = PendingUpdateAction(
+            id = updateActionCounter.incrementAndGet(),
+            action = action
+        )
+    }
+
+    companion object {
+        internal fun parseUpdateNotificationAction(intent: Intent?): UpdateNotificationAction? {
+            return when (intent?.action) {
+                UpdateNotificationHelper.ACTION_START_APP_UPDATE -> UpdateNotificationAction.APP_UPDATE
+                UpdateNotificationHelper.ACTION_START_YTDLP_UPDATE -> UpdateNotificationAction.YTDLP_UPDATE
+                else -> null
+            }
+        }
     }
 
     private fun captureShareIntent(intent: Intent?) {
@@ -290,7 +353,6 @@ private fun VidoAppScaffold(
     val activePlayback by mainViewModel.activePlayback.collectAsStateWithLifecycle()
     val updateState by mainViewModel.updateState.collectAsStateWithLifecycle()
     val pendingUpdate by mainViewModel.pendingUpdate.collectAsStateWithLifecycle()
-    val appReleaseState by mainViewModel.appReleaseState.collectAsStateWithLifecycle()
     val appUpdatePrompt by mainViewModel.appUpdatePrompt.collectAsStateWithLifecycle()
     val appUpdateInstallState by mainViewModel.appUpdateInstallState.collectAsStateWithLifecycle()
     val cookieStatus by mainViewModel.cookieStatus.collectAsStateWithLifecycle()
@@ -353,6 +415,17 @@ private fun VidoAppScaffold(
     LaunchedEffect(Unit) {
         mainViewModel.restartAppEvent.collect {
             onRestartApp()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        mainViewModel.openReleasePageEvent.collect { url ->
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
         }
     }
 
@@ -807,11 +880,6 @@ private fun VidoAppScaffold(
                             onCookiesEnabledChange = mainViewModel::setCookiesEnabled,
                             onOpenTerms = { navController.navigate(TermsRoute) { launchSingleTop = true } },
                             onOpenOnDeviceProof = { showOnDeviceSheet = true },
-                            appReleaseState = appReleaseState,
-                            onSaveGithubRepo = mainViewModel::saveGithubReleaseRepo,
-                            onAutoCheckAppUpdatesChange = mainViewModel::setAutoCheckAppUpdates,
-                            onCheckAppUpdateNow = { repo -> mainViewModel.checkForAppUpdate(repoInput = repo, userInitiated = true) },
-                            onOpenAppUpdatePrompt = mainViewModel::openCurrentAppUpdatePrompt,
                             onAutoFreeFfmpegChange = mainViewModel::setAutoFreeFfmpeg,
                             onSponsorBlockEnabledChange = mainViewModel::setSponsorBlockEnabled,
                             onToggleSponsorBlockCategory = mainViewModel::toggleSponsorBlockCategory,

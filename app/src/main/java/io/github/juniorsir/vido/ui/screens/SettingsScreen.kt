@@ -32,7 +32,6 @@ import androidx.compose.material.icons.rounded.Share
 import io.github.juniorsir.vido.ui.theme.VidoIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import io.github.juniorsir.vido.BuildConfig
 import io.github.juniorsir.vido.R
 import io.github.juniorsir.vido.core.model.AppPreferences
-import io.github.juniorsir.vido.core.model.AppReleaseState
 import io.github.juniorsir.vido.core.model.SponsorBlockCategory
 import io.github.juniorsir.vido.core.model.StorageMode
 import androidx.compose.foundation.layout.width
@@ -115,11 +112,6 @@ fun SettingsScreen(
     onCookiesEnabledChange: (Boolean) -> Unit = {},
     onOpenTerms: () -> Unit = {},
     onOpenOnDeviceProof: () -> Unit = {},
-    appReleaseState: AppReleaseState = AppReleaseState.Idle,
-    onSaveGithubRepo: (String) -> Unit = {},
-    onAutoCheckAppUpdatesChange: (Boolean) -> Unit = {},
-    onCheckAppUpdateNow: (String) -> Unit = {},
-    onOpenAppUpdatePrompt: () -> Unit = {},
     onAutoFreeFfmpegChange: (Boolean) -> Unit = {},
     onSponsorBlockEnabledChange: (Boolean) -> Unit = {},
     onToggleSponsorBlockCategory: (SponsorBlockCategory) -> Unit = {},
@@ -129,8 +121,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var templateDraft by remember(preferences.filenameTemplate) { mutableStateOf(preferences.filenameTemplate) }
-    var githubRepoDraft by remember(preferences.githubReleaseRepo) { mutableStateOf(preferences.githubReleaseRepo) }
-    var githubFieldWasFocused by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showAddPresetDialog by remember { mutableStateOf(false) }
 
@@ -627,109 +617,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. App Updates (GitHub Releases)
-            item {
-                SettingsGroupCard(title = stringResource(R.string.settings_app_updates_title)) {
-                    val statusLine = when (appReleaseState) {
-                        is AppReleaseState.Idle -> "Installed v${BuildConfig.VERSION_NAME}"
-                        is AppReleaseState.NotConfigured -> "Installed v${BuildConfig.VERSION_NAME} · Enter owner/repo to check releases"
-                        is AppReleaseState.Checking -> stringResource(R.string.settings_app_updates_checking)
-                        is AppReleaseState.UpToDate -> "Up to date (v${appReleaseState.currentVersion}, latest ${appReleaseState.latestTag})"
-                        is AppReleaseState.UpdateAvailable -> "New release ready: ${appReleaseState.release.tagName} (current v${appReleaseState.currentVersion})"
-                        is AppReleaseState.Failed -> appReleaseState.message
-                    }
-                    Text(
-                        text = statusLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    OutlinedTextField(
-                        value = githubRepoDraft,
-                        onValueChange = { githubRepoDraft = it },
-                        label = { Text(stringResource(R.string.settings_app_updates_repo_label)) },
-                        placeholder = { Text(stringResource(R.string.settings_app_updates_repo_hint)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                val trimmed = githubRepoDraft.trim()
-                                githubRepoDraft = trimmed
-                                onSaveGithubRepo(trimmed)
-                            }
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { focusState ->
-                                if (focusState.isFocused) {
-                                    githubFieldWasFocused = true
-                                } else if (githubFieldWasFocused) {
-                                    githubFieldWasFocused = false
-                                    val trimmed = githubRepoDraft.trim()
-                                    if (trimmed != preferences.githubReleaseRepo) {
-                                        githubRepoDraft = trimmed
-                                        onSaveGithubRepo(trimmed)
-                                    }
-                                }
-                            }
-                            .testTag("settings_github_repo_input")
-                    )
-
-                    SettingSwitchRow(
-                        label = stringResource(R.string.settings_app_updates_auto_check),
-                        checked = preferences.autoCheckAppUpdates,
-                        onCheckedChange = onAutoCheckAppUpdatesChange
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            enabled = appReleaseState !is AppReleaseState.Checking,
-                            onClick = {
-                                onSaveGithubRepo(githubRepoDraft)
-                                onCheckAppUpdateNow(githubRepoDraft)
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier.testTag("settings_check_app_update_button")
-                        ) {
-                            if (appReleaseState is AppReleaseState.Checking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                                Spacer(Modifier.padding(start = 8.dp))
-                            }
-                            Text(stringResource(R.string.settings_app_updates_check_button))
-                        }
-
-                        if (appReleaseState is AppReleaseState.UpdateAvailable) {
-                            OutlinedButton(
-                                onClick = onOpenAppUpdatePrompt,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("settings_install_app_update_button")
-                            ) {
-                                Text("Update to ${appReleaseState.release.tagName}")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. About & Legal
+            // 5. About & Legal
             item {
                 val shareSubject = stringResource(R.string.settings_share_app_subject)
                 val shareText = stringResource(R.string.settings_share_app_text, BuildConfig.VERSION_NAME)

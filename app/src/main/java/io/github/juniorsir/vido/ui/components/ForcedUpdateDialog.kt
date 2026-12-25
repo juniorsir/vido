@@ -113,7 +113,6 @@ fun ForcedUpdateDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
-                MonoBadge(text = "${candidate.currentVersion} → ${candidate.latestVersion}")
 
                 when {
                     isUpdated -> {
@@ -185,12 +184,12 @@ fun ForcedUpdateDialog(
                 if (errorText != null && onDismissOnError != null) {
                     TextButton(
                         onClick = onDismissOnError,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("dismiss_failed_update_button")
                     ) {
-                        Text(
-                            text = "Continue without updating",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text("Continue without updating")
                     }
                 }
             }

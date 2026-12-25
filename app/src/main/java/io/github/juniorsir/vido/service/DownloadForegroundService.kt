@@ -270,6 +270,7 @@ class DownloadForegroundService : Service() {
             }
             manager.createNotificationChannel(activeChannel)
             manager.createNotificationChannel(completeChannel)
+            UpdateNotificationHelper.createNotificationChannel(context)
         }
     }
 }

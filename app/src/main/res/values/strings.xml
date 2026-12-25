@@ -5,6 +5,13 @@
     <string name="notification_channel_downloads_desc">Progress and controls for ongoing media downloads and FFmpeg processing.</string>
     <string name="notification_channel_complete">Download Updates</string>
     <string name="notification_channel_complete_desc">Notifications for completed or failed downloads.</string>
+    <string name="notification_channel_app_updates">App &amp; Engine Updates</string>
+    <string name="notification_channel_app_updates_desc">Alerts when a new Vido release or yt-dlp engine update is available.</string>
+    <string name="notification_app_update_title">Vido %1$s available</string>
+    <string name="notification_app_update_body">Tap to download and verify the latest release.</string>
+    <string name="notification_app_update_body_no_apk">Tap to view the latest release on GitHub.</string>
+    <string name="notification_ytdlp_update_title">Engine update available</string>
+    <string name="notification_ytdlp_update_body">Tap to download, verify, and apply the engine update.</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_queue">Queue</string>
@@ -53,12 +60,6 @@
     <string name="settings_on_device_title">On-Device &amp; Zero-Server Proof</string>
     <string name="settings_on_device_subtitle">Inspect local components &amp; verify zero remote servers</string>
 
-    <string name="settings_app_updates_title">App Updates (GitHub Releases)</string>
-    <string name="settings_app_updates_repo_label">GitHub repository</string>
-    <string name="settings_app_updates_repo_hint">juniorsir/vido</string>
-    <string name="settings_app_updates_auto_check">Check for new releases on launch</string>
-    <string name="settings_app_updates_check_button">Check GitHub Release</string>
-    <string name="settings_app_updates_checking">Checking GitHub Releases…</string>
     <string name="app_update_dialog_title">New Version Available</string>
     <string name="app_update_dialog_subtitle">A new GitHub release of Vido is ready. APKs are verified against their SHA-256 checksum before installing.</string>
     <string name="app_update_download_install">Download &amp; Install</string>

@@ -472,7 +472,7 @@ class MediaUtilsTest {
             listOf(
                 null,
                 "   ",
-                "content://com.example.provider/share/123",
+                "content://io.github.juniorsir.vido.provider/share/123",
                 "Shared video title",
                 "https://www.example.com/media/99?a=1&amp;b=2"
             )

@@ -8,7 +8,7 @@ No root access, Termux, external Python/FFmpeg installations, or remote download
 
 - **Latest Release:** [GitHub Releases](https://github.com/juniorsir/vido/releases/latest)
 - **Package ID:** `io.github.juniorsir.vido`
-- **Current Version:** `v1.1.0` (`versionCode = 2`)
+- **Current Version:** `v1.2.0` (`versionCode = 4`)
 - **Supported ABIs:** `arm64-v8a`, `x86_64`
 
 Vido is pre-linked to `juniorsir/vido` for future updates. When a new release is published, the app checks `api.github.com`, downloads the APK, verifies its SHA-256 checksum against the release checksum file, and opens the Android installer cleanly.
