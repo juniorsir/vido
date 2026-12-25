@@ -4,7 +4,7 @@
 
 - **Package ID / Namespace**: `io.github.juniorsir.vido`
 - **Version**: `1.1.0` (`versionCode = 2`)
-- **JDK**: 17+
+- **JDK**: 21+ (required by Robolectric API 36 tests)
 - **Gradle**: Wrapper pinned in `gradle/wrapper/gradle-wrapper.properties`
 - **AGP**: `9.1.1` (built-in Kotlin support)
 - **Kotlin**: `2.4.21`
