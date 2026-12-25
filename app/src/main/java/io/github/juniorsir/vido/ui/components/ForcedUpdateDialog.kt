@@ -18,6 +18,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,7 +46,8 @@ import io.github.juniorsir.vido.ui.theme.VidoMotion
 fun ForcedUpdateDialog(
     candidate: UpdateCheckResult.UpdateAvailable?,
     updateState: UpdateCheckResult,
-    onUpdateClick: () -> Unit
+    onUpdateClick: () -> Unit,
+    onDismissOnError: (() -> Unit)? = null
 ) {
     if (candidate == null) return
     val shouldShow = updateState is UpdateCheckResult.UpdateAvailable ||
@@ -177,6 +179,18 @@ fun ForcedUpdateDialog(
                         Text(if (isUpdated) "Restarting..." else "Updating...")
                     } else {
                         Text(if (errorText != null) "Retry Update" else "Update")
+                    }
+                }
+
+                if (errorText != null && onDismissOnError != null) {
+                    TextButton(
+                        onClick = onDismissOnError,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Continue without updating",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

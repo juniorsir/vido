@@ -50,6 +50,7 @@ class YtDlpManager @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val initLock = Any()
     @Volatile private var ytDlpInitialized = false
+    @Volatile private var lastInitError: String? = null
 
     private val nativeDir: File?
         get() = context.applicationInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
@@ -201,6 +202,7 @@ class YtDlpManager @Inject constructor(
                 }
                 YoutubeDL.getInstance().init(context)
                 ytDlpInitialized = true
+                lastInitError = null
                 val pruned = pruneUnusedPythonFiles()
                 if (!hadBefore || pruned > 0L) {
                     val note = if (pruned > 0L) " (pruned ${pruned / 1024} KB static/test files)" else ""
@@ -209,7 +211,9 @@ class YtDlpManager @Inject constructor(
                 true
             } catch (e: Throwable) {
                 ytDlpInitialized = false
-                diagnostics.log("yt-dlp", "ERROR", "YoutubeDL init failed: ${e.message}")
+                val reason = "${e::class.java.simpleName}: ${e.message ?: "unknown error"}"
+                lastInitError = reason
+                diagnostics.log("yt-dlp", "ERROR", "YoutubeDL init failed: $reason")
                 false
             }
         }
@@ -701,7 +705,8 @@ class YtDlpManager @Inject constructor(
         }
 
         if (!initYoutubeDl()) {
-            return@withContext UpdateCheckResult.Failed("Failed to initialize yt-dlp engine before updating.")
+            val detail = lastInitError?.let { " ($it)" }.orEmpty()
+            return@withContext UpdateCheckResult.Failed("Failed to initialize yt-dlp engine before updating$detail.")
         }
 
         val targetDir = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp")
@@ -712,9 +717,12 @@ class YtDlpManager @Inject constructor(
         return@withContext try {
             if (!targetDir.exists()) targetDir.mkdirs()
 
+            val userAgent = "Vido-Android/${BuildConfig.VERSION_NAME}"
             onStage("Fetching official SHA2-256SUMS")
             val expectedSha = candidate.sha256Url?.let { url ->
-                okHttpClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                okHttpClient.newCall(
+                    Request.Builder().url(url).header("User-Agent", userAgent).build()
+                ).execute().use { resp ->
                     if (!resp.isSuccessful) null
                     else resp.body?.string()?.lineSequence()
                         ?.firstOrNull { it.trim().endsWith(" yt-dlp") || it.trim().endsWith("  yt-dlp") }
@@ -728,7 +736,9 @@ class YtDlpManager @Inject constructor(
             }
 
             onStage("Downloading yt-dlp ${candidate.latestVersion}")
-            okHttpClient.newCall(Request.Builder().url(candidate.downloadUrl).build()).execute().use { resp ->
+            okHttpClient.newCall(
+                Request.Builder().url(candidate.downloadUrl).header("User-Agent", userAgent).build()
+            ).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Failed("Download failed (HTTP ${resp.code})")
                 }

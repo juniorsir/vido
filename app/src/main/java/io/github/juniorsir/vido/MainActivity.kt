@@ -360,7 +360,8 @@ private fun VidoAppScaffold(
         ForcedUpdateDialog(
             candidate = pendingUpdate,
             updateState = updateState,
-            onUpdateClick = mainViewModel::installRequiredUpdate
+            onUpdateClick = mainViewModel::installRequiredUpdate,
+            onDismissOnError = mainViewModel::dismissFailedRequiredUpdate
         )
 
         val releasePrompt = appUpdatePrompt

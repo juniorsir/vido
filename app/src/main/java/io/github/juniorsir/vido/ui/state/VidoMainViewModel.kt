@@ -311,6 +311,13 @@ class VidoMainViewModel @Inject constructor(
         }
     }
 
+    fun dismissFailedRequiredUpdate() {
+        if (_updateState.value is UpdateCheckResult.Failed) {
+            _pendingUpdate.value = null
+            _updateState.value = UpdateCheckResult.Idle
+        }
+    }
+
     private fun checkAppReleaseOnStartup() {
         viewModelScope.launch {
             val prefs = preferencesDataStore.preferencesFlow.first()
