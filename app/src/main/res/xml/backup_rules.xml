@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude private authentication cookies and runtime caches from Android Auto Backup (API < 31). -->
+    <exclude domain="root" path="no_backup" />
+    <exclude domain="file" path="cookies" />
+    <exclude domain="sharedpref" path="vido_updater_prefs.xml" />
+</full-backup-content>

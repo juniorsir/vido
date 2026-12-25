@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Exclude private authentication cookies and runtime caches from cloud backup. -->
+        <exclude domain="root" path="no_backup" />
+        <exclude domain="file" path="cookies" />
+        <exclude domain="sharedpref" path="vido_updater_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Exclude private authentication cookies from device-to-device transfer as well. -->
+        <exclude domain="root" path="no_backup" />
+        <exclude domain="file" path="cookies" />
+        <exclude domain="sharedpref" path="vido_updater_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

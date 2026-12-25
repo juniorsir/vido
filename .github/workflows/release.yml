@@ -1,0 +1,130 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make scripts executable
+        run: chmod +x gradlew scripts/*.sh
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=vido-${TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Prepare release signing (optional secret)
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-upload.jks"
+            echo "keystore_path=$RUNNER_TEMP/release-upload.jks" >> "$GITHUB_OUTPUT"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "mode=debug-fallback" >> "$GITHUB_OUTPUT"
+            echo "No release keystore secrets configured; signing release APK with Android debug key."
+          fi
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'upload' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Package APK and SHA-256 checksums
+        id: package
+        run: |
+          mkdir -p dist
+          APK_IN="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="dist/${{ steps.meta.outputs.apk_name }}"
+          cp "$APK_IN" "$APK_OUT"
+          (cd dist && sha256sum "${{ steps.meta.outputs.apk_name }}" > "${{ steps.meta.outputs.apk_name }}.sha256")
+          (cd dist && sha256sum "${{ steps.meta.outputs.apk_name }}" > SHA256SUMS.txt)
+          HASH=$(cut -d' ' -f1 "dist/${{ steps.meta.outputs.apk_name }}.sha256")
+          SIZE=$(du -h "$APK_OUT" | cut -f1)
+          echo "sha256=${HASH}" >> "$GITHUB_OUTPUT"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          ls -lh dist
+
+      - name: Inspect native ELF alignment
+        run: ./scripts/inspect_native_alignment.sh "dist/${{ steps.meta.outputs.apk_name }}" || true
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-upload.jks"
+
+      - name: Build release notes
+        run: |
+          cat > release_notes.md <<EOF
+          ## Vido ${{ steps.meta.outputs.tag }}
+
+          Self-contained Android video & audio downloader powered by embedded CPython, yt-dlp, QuickJS, and native FFmpeg/FFprobe.
+
+          ### Package & Verification
+          - **Package ID:** \`io.github.juniorsir.vido\`
+          - **ABIs:** \`arm64-v8a\`, \`x86_64\`
+          - **APK:** \`${{ steps.meta.outputs.apk_name }}\` (${{ steps.package.outputs.size }})
+          - **SHA-256:** \`${{ steps.package.outputs.sha256 }}\`
+          - **Signing:** ${{ steps.signing.outputs.mode == 'release' && 'Release Keystore' || 'Standard Debug Key (direct sideload build)' }}
+
+          ### Highlights
+          - Clean package branding (\`io.github.juniorsir.vido\`) and updated release build (\`v1.1.0\`)
+          - Pre-linked to \`juniorsir/vido\` for automatic in-app GitHub Releases updates with SHA-256 verification
+          - Added \`REQUEST_INSTALL_PACKAGES\` so verified APK updates open the Android installer directly
+          - Removed unused template files, plugins, and legacy \`armeabi-v7a\` native stub
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Vido ${{ steps.meta.outputs.tag }}
+          body_path: release_notes.md
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          files: |
+            dist/${{ steps.meta.outputs.apk_name }}
+            dist/${{ steps.meta.outputs.apk_name }}.sha256
+            dist/SHA256SUMS.txt
