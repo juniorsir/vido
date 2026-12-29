@@ -3,6 +3,7 @@ package io.github.juniorsir.vido
 import android.Manifest
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -49,7 +50,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
@@ -87,10 +87,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import io.github.juniorsir.vido.ui.components.AppUpdatePromptDialog
+import io.github.juniorsir.vido.core.model.RemoteUrlValidator
+import io.github.juniorsir.vido.core.model.UpdateCheckResult
+import io.github.juniorsir.vido.ui.components.MaintenanceModeDialog
 import io.github.juniorsir.vido.ui.components.FloatingBottomBar
-import io.github.juniorsir.vido.ui.components.ForcedUpdateDialog
 import io.github.juniorsir.vido.ui.components.OnDeviceTrustSheet
+import io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog
+import io.github.juniorsir.vido.ui.components.VidoSnackbarHost
 import io.github.juniorsir.vido.ui.components.VidoSplashOverlay
 import io.github.juniorsir.vido.ui.navigation.AllFormatsRoute
 import io.github.juniorsir.vido.ui.navigation.CookieSignInRoute
@@ -113,6 +116,9 @@ import io.github.juniorsir.vido.ui.screens.SettingsScreen
 import io.github.juniorsir.vido.ui.screens.StreamPlayerScreen
 import io.github.juniorsir.vido.ui.screens.TermsAndConditionsScreen
 import io.github.juniorsir.vido.ui.screens.ToolboxScreen
+import io.github.juniorsir.vido.engine.ApkCompatibilityResult
+import io.github.juniorsir.vido.engine.ApkInstallValidator
+import io.github.juniorsir.vido.service.DownloadResultNotificationHelper
 import io.github.juniorsir.vido.service.UpdateNotificationHelper
 import io.github.juniorsir.vido.ui.state.ExtractionUiState
 import io.github.juniorsir.vido.ui.state.ToolboxViewModel
@@ -134,6 +140,18 @@ private data class PendingUpdateAction(
     val action: UpdateNotificationAction
 )
 
+internal enum class DownloadNotificationActionKind {
+    OPEN_HISTORY,
+    OPEN_QUEUE,
+    RETRY_TASK
+}
+
+private data class PendingDownloadNotificationAction(
+    val id: Long,
+    val kind: DownloadNotificationActionKind,
+    val taskId: String?
+)
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -141,6 +159,8 @@ class MainActivity : ComponentActivity() {
     private val sharedPayloadFlow = MutableStateFlow<SharedPayload?>(null)
     private val updateActionCounter = AtomicLong(0L)
     private val updateActionFlow = MutableStateFlow<PendingUpdateAction?>(null)
+    private val downloadActionCounter = AtomicLong(0L)
+    private val downloadActionFlow = MutableStateFlow<PendingDownloadNotificationAction?>(null)
 
     @Volatile private var keepSplashOnScreen = true
 
@@ -170,6 +190,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             captureShareIntent(intent)
             captureUpdateNotificationIntent(intent)
+            captureInstallApkIntent(intent)
+            captureDownloadNotificationIntent(intent)
         }
 
         setContent {
@@ -205,7 +227,8 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(
                     savedInstanceState == null &&
                         intent?.action != Intent.ACTION_SEND &&
-                        parseUpdateNotificationAction(intent) == null
+                        parseUpdateNotificationAction(intent) == null &&
+                        parseDownloadNotificationAction(intent) == null
                 )
             }
 
@@ -243,6 +266,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val pendingDownloadAction by downloadActionFlow.collectAsStateWithLifecycle()
+
             VidoTheme {
                 VidoAppScaffold(
                     mainViewModel = mainViewModel,
@@ -250,7 +275,12 @@ class MainActivity : ComponentActivity() {
                     showSplashOverlay = showAnimatedSplash,
                     onSplashFinished = { showAnimatedSplash = false },
                     onRestartApp = ::restartApp,
-                    onDeclineTerms = { finishAffinity() }
+                    onDeclineTerms = { finishAffinity() },
+                    pendingDownloadAction = pendingDownloadAction,
+                    onDownloadActionHandled = {
+                        showAnimatedSplash = false
+                        downloadActionFlow.value = null
+                    }
                 )
             }
         }
@@ -275,6 +305,8 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         captureShareIntent(intent)
         captureUpdateNotificationIntent(intent)
+        captureInstallApkIntent(intent)
+        captureDownloadNotificationIntent(intent)
     }
 
     private fun captureUpdateNotificationIntent(intent: Intent?) {
@@ -285,11 +317,63 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun captureInstallApkIntent(intent: Intent?) {
+        if (intent?.action != UpdateNotificationHelper.ACTION_INSTALL_VERIFIED_APK) return
+        val apkPath = intent.getStringExtra(UpdateNotificationHelper.EXTRA_APK_PATH)?.takeIf { it.isNotBlank() } ?: return
+        val apkFile = File(apkPath)
+        if (!apkFile.exists()) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+            return
+        }
+        if (ApkInstallValidator.checkCompatibility(this, apkFile) == ApkCompatibilityResult.Compatible) {
+            runCatching { apkFile.setReadable(true, false) }
+            runCatching {
+                val apkUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+                startActivity(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(apkUri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri(apkFile.name, apkUri)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun captureDownloadNotificationIntent(intent: Intent?) {
+        val kind = parseDownloadNotificationAction(intent) ?: return
+        val taskId = intent?.getStringExtra(DownloadResultNotificationHelper.EXTRA_TASK_ID)
+        downloadActionFlow.value = PendingDownloadNotificationAction(
+            id = downloadActionCounter.incrementAndGet(),
+            kind = kind,
+            taskId = taskId
+        )
+    }
+
     companion object {
         internal fun parseUpdateNotificationAction(intent: Intent?): UpdateNotificationAction? {
             return when (intent?.action) {
                 UpdateNotificationHelper.ACTION_START_APP_UPDATE -> UpdateNotificationAction.APP_UPDATE
                 UpdateNotificationHelper.ACTION_START_YTDLP_UPDATE -> UpdateNotificationAction.YTDLP_UPDATE
+                else -> null
+            }
+        }
+
+        internal fun parseDownloadNotificationAction(intent: Intent?): DownloadNotificationActionKind? {
+            return when (intent?.action) {
+                DownloadResultNotificationHelper.ACTION_OPEN_HISTORY -> DownloadNotificationActionKind.OPEN_HISTORY
+                DownloadResultNotificationHelper.ACTION_OPEN_QUEUE -> DownloadNotificationActionKind.OPEN_QUEUE
+                DownloadResultNotificationHelper.ACTION_RETRY_TASK -> DownloadNotificationActionKind.RETRY_TASK
                 else -> null
             }
         }
@@ -335,7 +419,9 @@ private fun VidoAppScaffold(
     showSplashOverlay: Boolean,
     onSplashFinished: () -> Unit,
     onRestartApp: () -> Unit,
-    onDeclineTerms: () -> Unit
+    onDeclineTerms: () -> Unit,
+    pendingDownloadAction: PendingDownloadNotificationAction? = null,
+    onDownloadActionHandled: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -356,11 +442,23 @@ private fun VidoAppScaffold(
     val pendingUpdate by mainViewModel.pendingUpdate.collectAsStateWithLifecycle()
     val appUpdatePrompt by mainViewModel.appUpdatePrompt.collectAsStateWithLifecycle()
     val appUpdateInstallState by mainViewModel.appUpdateInstallState.collectAsStateWithLifecycle()
+    val remoteConfig by mainViewModel.remoteConfig.collectAsStateWithLifecycle()
+    val isCheckingRemoteConfig by mainViewModel.isCheckingRemoteConfig.collectAsStateWithLifecycle()
     val cookieStatus by mainViewModel.cookieStatus.collectAsStateWithLifecycle()
     val cookieSaving by mainViewModel.cookieSaving.collectAsStateWithLifecycle()
     val cookieError by mainViewModel.cookieError.collectAsStateWithLifecycle()
     val termsAccepted by mainViewModel.termsAccepted.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val openExternalUrl: (String) -> Unit = { rawUrl ->
+        RemoteUrlValidator.safeExternalUrl(rawUrl)?.let { safeUrl ->
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+        }
+    }
     var showOnDeviceSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(showOnDeviceSheet) {
@@ -403,6 +501,78 @@ private fun VidoAppScaffold(
         }
     }
 
+    LaunchedEffect(pendingDownloadAction?.id, termsAccepted) {
+        val action = pendingDownloadAction ?: return@LaunchedEffect
+        if (termsAccepted != true || navController.currentDestination == null) return@LaunchedEffect
+        when (action.kind) {
+            DownloadNotificationActionKind.OPEN_HISTORY -> {
+                navController.navigate(HistoryRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            DownloadNotificationActionKind.OPEN_QUEUE -> {
+                navController.navigate(QueueRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            DownloadNotificationActionKind.RETRY_TASK -> {
+                action.taskId?.let { mainViewModel.resumeOrRetryTask(it) }
+                navController.navigate(QueueRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+        onDownloadActionHandled()
+    }
+
+    LaunchedEffect(pendingDownloadAction?.id, termsAccepted) {
+        val action = pendingDownloadAction ?: return@LaunchedEffect
+        if (termsAccepted != true || navController.currentDestination == null) return@LaunchedEffect
+        when (action.kind) {
+            DownloadNotificationActionKind.OPEN_HISTORY -> {
+                navController.navigate(HistoryRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            DownloadNotificationActionKind.OPEN_QUEUE -> {
+                navController.navigate(QueueRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            DownloadNotificationActionKind.RETRY_TASK -> {
+                action.taskId?.let { mainViewModel.resumeOrRetryTask(it) }
+                navController.navigate(QueueRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+        }
+        onDownloadActionHandled()
+    }
+
     LaunchedEffect(Unit) {
         mainViewModel.openFormatSelection.collect {
             if (navController.currentDestination != null) {
@@ -431,10 +601,20 @@ private fun VidoAppScaffold(
     }
 
     if (!showSplashOverlay && termsAccepted == true) {
+        val maintenanceActive = remoteConfig?.flags?.maintenanceMode == true
         val releasePrompt = appUpdatePrompt
-        if (releasePrompt != null) {
+        if (maintenanceActive) {
+            MaintenanceModeDialog(
+                message = remoteConfig?.flags?.maintenanceMessage.orEmpty(),
+                isChecking = isCheckingRemoteConfig,
+                onRetry = { mainViewModel.refreshRemoteConfig(forceRefresh = true) }
+            )
+        } else if (releasePrompt != null || pendingUpdate != null) {
             var canInstallUnknownApps by remember {
                 mutableStateOf(context.packageManager.canRequestPackageInstalls())
+            }
+            var apkInstallError by remember(releasePrompt?.release?.tagName, appUpdateInstallState) {
+                mutableStateOf<String?>(null)
             }
             val dialogLifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(dialogLifecycleOwner) {
@@ -449,22 +629,36 @@ private fun VidoAppScaffold(
                 }
             }
 
-            AppUpdatePromptDialog(
-                currentVersion = releasePrompt.currentVersion,
-                release = releasePrompt.release,
-                installState = appUpdateInstallState,
-                canInstallUnknownApps = canInstallUnknownApps,
-                onUpdateNow = { release ->
-                    if (!release.apkDownloadUrl.isNullOrBlank()) {
-                        mainViewModel.downloadAndVerifyAppUpdate(release)
-                    } else {
+            val openReleasePage = {
+                releasePrompt?.release?.releasePageUrl
+                    ?.let { RemoteUrlValidator.safeHttpsUrl(it) }
+                    ?.let { safeUrl ->
                         runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(release.installActionUrl)).apply {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             context.startActivity(intent)
                         }
                     }
+            }
+
+            UnifiedUpdateDialog(
+                appUpdate = releasePrompt,
+                appInstallState = appUpdateInstallState,
+                engineCandidate = pendingUpdate,
+                engineUpdateState = updateState,
+                canInstallUnknownApps = canInstallUnknownApps,
+                appInstallError = apkInstallError,
+                onOpenReleasePage = releasePrompt?.let { { openReleasePage() } },
+                onContinueAnyway = releasePrompt?.let {
+                    {
+                        apkInstallError = null
+                        mainViewModel.bypassIncompatibleAppUpdate()
+                    }
+                },
+                onUpdateApp = { release ->
+                    apkInstallError = null
+                    mainViewModel.installCombinedUpdate(release)
                 },
                 onInstallVerifiedApk = { apkPath ->
                     if (!context.packageManager.canRequestPackageInstalls()) {
@@ -477,45 +671,56 @@ private fun VidoAppScaffold(
                             }
                             context.startActivity(settingsIntent)
                         }.onFailure {
-                            runCatching {
-                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(releasePrompt.release.releasePageUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(fallback)
-                            }
+                            openReleasePage()
                         }
-                        return@AppUpdatePromptDialog
+                        return@UnifiedUpdateDialog
                     }
 
                     val apkFile = File(apkPath)
-                    if (apkFile.exists()) {
-                        runCatching {
-                            val apkUri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                apkFile
-                            )
-                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(installIntent)
-                        }.onFailure {
-                            runCatching {
-                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(releasePrompt.release.releasePageUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(fallback)
-                            }
-                        }
+                    if (!apkFile.exists()) {
+                        apkInstallError = "Downloaded APK is missing. Install it from GitHub Releases."
+                        return@UnifiedUpdateDialog
                     }
-                }
-            )
-        } else {
-            ForcedUpdateDialog(
-                candidate = pendingUpdate,
-                updateState = updateState,
-                onUpdateClick = mainViewModel::installRequiredUpdate
+
+                    when (val compat = ApkInstallValidator.checkCompatibility(context, apkFile)) {
+                        ApkCompatibilityResult.SignatureMismatch -> {
+                            apkInstallError = "Signed with a different key. Uninstall Vido once, then install the latest release."
+                            return@UnifiedUpdateDialog
+                        }
+                        is ApkCompatibilityResult.PackageNameMismatch -> {
+                            apkInstallError = "This APK uses a different package (${compat.actual}). Install it from GitHub Releases."
+                            return@UnifiedUpdateDialog
+                        }
+                        is ApkCompatibilityResult.VersionDowngrade -> {
+                            apkInstallError = "This APK (code ${compat.apkCode}) is older than your installed version (${compat.installedCode})."
+                            return@UnifiedUpdateDialog
+                        }
+                        ApkCompatibilityResult.ApkUnreadable -> {
+                            apkInstallError = "Couldn't read the downloaded APK. Download it from GitHub Releases."
+                            return@UnifiedUpdateDialog
+                        }
+                        ApkCompatibilityResult.Compatible -> Unit
+                    }
+
+                    runCatching { apkFile.setReadable(true, false) }
+                    runCatching {
+                        val apkUri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            apkFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            clipData = ClipData.newRawUri(apkFile.name, apkUri)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(installIntent)
+                    }.onFailure {
+                        openReleasePage()
+                    }
+                },
+                onUpdateEngine = mainViewModel::installRequiredUpdate,
+                onRestartApp = onRestartApp
             )
         }
     }
@@ -590,7 +795,7 @@ private fun VidoAppScaffold(
             containerColor = Color.Transparent,
             contentWindowInsets = scaffoldInsets,
             snackbarHost = {
-                SnackbarHost(
+                VidoSnackbarHost(
                     hostState = snackbarHostState,
                     modifier = if (showFloatingBottomBar) {
                         Modifier
@@ -749,7 +954,25 @@ private fun VidoAppScaffold(
                             onImportCookiesForUrl = { uri, failedUrl ->
                                 mainViewModel.importCookiesFromUri(uri, retryUrl = failedUrl)
                             },
-                            onOpenOnDeviceProof = { showOnDeviceSheet = true }
+                            onOpenOnDeviceProof = { showOnDeviceSheet = true },
+                            announcement = remoteConfig?.announcement?.takeIf {
+                                it.isDisplayable && (it.id.isBlank() || it.id != preferences.dismissedAnnouncementId)
+                            },
+                            sponsors = if (remoteConfig?.flags?.sponsorSectionEnabled != false) {
+                                remoteConfig?.sponsors.orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                            onOpenExternalUrl = openExternalUrl,
+                            socials = if (remoteConfig?.flags?.socialsSectionEnabled != false) {
+                                remoteConfig?.socials.orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                            onCopyPromoCode = { code ->
+                                mainViewModel.notifyMessage(context.getString(R.string.sponsor_copy_code_toast, code))
+                            },
+                            onDismissAnnouncement = mainViewModel::dismissAnnouncement
                         )
                     }
 
@@ -908,7 +1131,13 @@ private fun VidoAppScaffold(
                             onSponsorBlockEnabledChange = mainViewModel::setSponsorBlockEnabled,
                             onToggleSponsorBlockCategory = mainViewModel::toggleSponsorBlockCategory,
                             onSaveSitePreset = mainViewModel::saveSitePreset,
-                            onDeleteSitePreset = mainViewModel::deleteSitePreset
+                            onDeleteSitePreset = mainViewModel::deleteSitePreset,
+                            socials = if (remoteConfig?.flags?.socialsSectionEnabled != false) {
+                                remoteConfig?.socials.orEmpty()
+                            } else {
+                                emptyList()
+                            },
+                            onOpenExternalUrl = openExternalUrl
                         )
                     }
 

@@ -3,7 +3,7 @@
 ## Toolchain Requirements
 
 - **Package ID / Namespace**: `io.github.juniorsir.vido`
-- **Version**: `1.3.0` (`versionCode = 5`)
+- **Version**: `1.4.0` (`versionCode = 6`)
 - **JDK**: 21+ (required by Robolectric API 36 tests)
 - **Gradle**: Wrapper pinned in `gradle/wrapper/gradle-wrapper.properties`
 - **AGP**: `9.1.1` (built-in Kotlin support)
@@ -28,13 +28,13 @@ By default, `app/build.gradle.kts` packages `arm64-v8a` and `x86_64` ABIs with `
 Output: `app/build/outputs/apk/debug/app-debug.apk`
 
 ### Build Release APK / App Bundle
-Configure signing environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) and run:
+Configure signing environment variables (`KEYSTORE_PATH` defaulting to `my-upload-key.jks`, `STORE_PASSWORD`, `KEY_PASSWORD`, alias `upload`) and run:
 ```bash
 ./gradlew :app:assembleRelease
 # or for smaller per-device delivery on Google Play:
 ./gradlew :app:bundleRelease
 ```
-When signing environment variables are omitted, `assembleRelease` falls back to the Android debug keystore so CI builds stay directly installable. For permanent production signing on GitHub Actions, set repository secrets `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+On GitHub Actions, `release.yml` requires your existing keystore secrets (`RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`, and optional `RELEASE_CERT_SHA256`), decodes the keystore to a temp file, verifies the APK certificate via `apksigner`/`keytool`, and deletes the temp keystore in `if: always()`. It never generates a new key or falls back to a debug key.
 
 > **Note on Distribution Channels**:
 > `ALLOW_RUNTIME_YTDLP_UPDATE` in `app/build.gradle.kts` is set to `true` for direct/sideload builds to allow SHA-256 verified updates of the pure-Python `yt-dlp` zipimport package. Set it to `false` when producing strict store builds so all engine updates ship inside signed app releases.

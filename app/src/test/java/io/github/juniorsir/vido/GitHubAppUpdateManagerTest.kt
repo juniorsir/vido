@@ -86,4 +86,29 @@ class GitHubAppUpdateManagerTest {
             parsed.installActionUrl
         )
     }
+
+    @Test
+    fun `extractSha256FromChecksumText matches exact filename and avoids prefix collisions`() {
+        val wrongHash = "1111111111111111111111111111111111111111111111111111111111111111"
+        val rightHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val ytdlpSums = """
+            $wrongHash  yt-dlp_linux
+            $wrongHash  yt-dlp.exe
+            $rightHash *./yt-dlp
+        """.trimIndent()
+        assertEquals(rightHash, GitHubAppUpdateManager.extractSha256FromChecksumText(ytdlpSums, "yt-dlp"))
+
+        val apkSums = """
+            $wrongHash  vido.apk.idsig
+            $rightHash	vido.apk
+        """.trimIndent()
+        assertEquals(rightHash, GitHubAppUpdateManager.extractSha256FromChecksumText(apkSums, "vido.apk"))
+
+        val onlyWrong = "$wrongHash  yt-dlp_linux"
+        assertNull(GitHubAppUpdateManager.extractSha256FromChecksumText(onlyWrong, "yt-dlp"))
+
+        assertEquals(rightHash, GitHubAppUpdateManager.extractSha256FromChecksumText(rightHash, "vido.apk"))
+        assertEquals(rightHash, GitHubAppUpdateManager.extractSha256FromChecksumText("sha256:$rightHash", "vido.apk"))
+        assertEquals(rightHash, GitHubAppUpdateManager.extractSha256FromChecksumText(onlyWrong.replace(wrongHash, rightHash), null))
+    }
 }

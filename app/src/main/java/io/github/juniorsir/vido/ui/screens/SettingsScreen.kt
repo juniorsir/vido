@@ -73,12 +73,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
+import io.github.juniorsir.vido.core.model.RemoteSocial
 import io.github.juniorsir.vido.core.model.SitePreset
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.engine.CookieStoreStatus
 import io.github.juniorsir.vido.ui.components.ActionIconBadge
 import io.github.juniorsir.vido.ui.components.MonoBadge
 import io.github.juniorsir.vido.ui.components.SectionHeader
+import io.github.juniorsir.vido.ui.components.SocialsCard
 import io.github.juniorsir.vido.ui.components.VidoStepSlider
 import io.github.juniorsir.vido.ui.theme.VidoMotion
 import io.github.juniorsir.vido.ui.theme.vidoPressScale
@@ -116,7 +118,9 @@ fun SettingsScreen(
     onSponsorBlockEnabledChange: (Boolean) -> Unit = {},
     onToggleSponsorBlockCategory: (SponsorBlockCategory) -> Unit = {},
     onSaveSitePreset: (SitePreset) -> Unit = {},
-    onDeleteSitePreset: (String) -> Unit = {}
+    onDeleteSitePreset: (String) -> Unit = {},
+    socials: List<RemoteSocial> = emptyList(),
+    onOpenExternalUrl: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -613,6 +617,16 @@ fun SettingsScreen(
                         subtitle = "Convert files, extract audio & clean tags",
                         onClick = onOpenToolbox,
                         testTag = "settings_open_toolbox"
+                    )
+                }
+            }
+
+            // 4b. Remote Config Socials (hidden when empty or disabled)
+            if (socials.isNotEmpty()) {
+                item(key = "settings_socials") {
+                    SocialsCard(
+                        socials = socials,
+                        onOpenUrl = onOpenExternalUrl
                     )
                 }
             }

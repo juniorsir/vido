@@ -3,11 +3,15 @@ package io.github.juniorsir.vido.ui.screens
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -94,9 +99,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import io.github.juniorsir.vido.R
+import io.github.juniorsir.vido.core.model.RemoteAnnouncementConfig
+import io.github.juniorsir.vido.core.model.RemoteSocial
+import io.github.juniorsir.vido.core.model.RemoteSponsor
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.data.local.DownloadTaskEntity
+import io.github.juniorsir.vido.ui.components.AnnouncementBanner
+import io.github.juniorsir.vido.ui.components.HomeSocialsBar
 import io.github.juniorsir.vido.ui.components.MonoBadge
+import io.github.juniorsir.vido.ui.components.SponsorCarousel
 import io.github.juniorsir.vido.ui.components.VidoLottieAnimation
 import io.github.juniorsir.vido.ui.state.ExtractionUiState
 import io.github.juniorsir.vido.ui.theme.BodyFontFamily
@@ -123,7 +134,13 @@ fun HomeScreen(
     onBuildTechnicalReport: () -> String = { "" },
     @Suppress("UNUSED_PARAMETER") onSignInYouTube: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onImportCookiesForUrl: (Uri, String) -> Unit = { _, _ -> },
-    onOpenOnDeviceProof: () -> Unit = {}
+    onOpenOnDeviceProof: () -> Unit = {},
+    announcement: RemoteAnnouncementConfig? = null,
+    sponsors: List<RemoteSponsor> = emptyList(),
+    socials: List<RemoteSocial> = emptyList(),
+    onOpenExternalUrl: (String) -> Unit = {},
+    onCopyPromoCode: (String) -> Unit = {},
+    onDismissAnnouncement: (String) -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
@@ -169,10 +186,21 @@ fun HomeScreen(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        val targetTopSpace = when {
-            isKeyboardOpen -> 28.dp
+        val computedIdleTopSpace = when {
             hasLiveContent -> 28.dp
-            else -> (maxHeight * 0.22f).coerceIn(56.dp, 180.dp)
+            sponsors.isNotEmpty() -> (maxHeight * 0.14f).coerceIn(if (socials.isNotEmpty()) 80.dp else 44.dp, 114.dp)
+            else -> (maxHeight * 0.22f).coerceIn(if (socials.isNotEmpty()) 80.dp else 56.dp, 180.dp)
+        }
+        var lastIdleTopSpace by remember { mutableStateOf(computedIdleTopSpace) }
+        LaunchedEffect(isKeyboardOpen, computedIdleTopSpace) {
+            if (!isKeyboardOpen) {
+                lastIdleTopSpace = computedIdleTopSpace
+            }
+        }
+        val targetTopSpace = if (isKeyboardOpen) {
+            lastIdleTopSpace.coerceAtMost(96.dp)
+        } else {
+            computedIdleTopSpace
         }
         val opticalTopSpace by animateDpAsState(
             targetValue = targetTopSpace,
@@ -188,7 +216,7 @@ fun HomeScreen(
                 start = 20.dp,
                 end = 20.dp,
                 top = opticalTopSpace,
-                bottom = if (isKeyboardOpen) 28.dp else 116.dp
+                bottom = if (isKeyboardOpen) 28.dp else 136.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -199,14 +227,14 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalAlignment = if (hasLiveContent && !isKeyboardOpen) Alignment.Start else Alignment.CenterHorizontally,
+                        horizontalAlignment = if (hasLiveContent) Alignment.Start else Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val compactLockup = hasLiveContent && !isKeyboardOpen
+                            val compactLockup = hasLiveContent
                             val logoSize = if (compactLockup) 34.dp else 44.dp
                             val logoShape = RoundedCornerShape(if (compactLockup) 10.dp else 13.dp)
                             Image(
@@ -232,65 +260,74 @@ fun HomeScreen(
                                 text = stringResource(R.string.app_name),
                                 fontFamily = DisplayFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = if (hasLiveContent && !isKeyboardOpen) 34.sp else 48.sp,
-                                lineHeight = if (hasLiveContent && !isKeyboardOpen) 38.sp else 52.sp,
+                                fontSize = if (hasLiveContent) 34.sp else 48.sp,
+                                lineHeight = if (hasLiveContent) 38.sp else 52.sp,
                                 letterSpacing = (-2.0).sp,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                         }
-                        if (!isKeyboardOpen) {
-                            Text(
-                                text = "Paste a link to save",
-                                fontFamily = BodyFontFamily,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 14.sp,
-                                letterSpacing = 0.1.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = if (hasLiveContent) TextAlign.Start else TextAlign.Center
-                            )
-                            val trustInteraction = remember { MutableInteractionSource() }
-                            Surface(
-                                shape = RoundedCornerShape(100.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f),
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-                                ),
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .vidoPressScale(trustInteraction, pressedScale = 0.96f)
-                                    .clip(RoundedCornerShape(100.dp))
-                                    .clickable(
-                                        interactionSource = trustInteraction,
-                                        indication = ripple()
-                                    ) {
-                                        onOpenOnDeviceProof()
-                                    }
-                                    .testTag("on_device_trust_pill")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Text(
+                            text = "Paste a link to save",
+                            fontFamily = BodyFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 14.sp,
+                            letterSpacing = 0.1.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = if (hasLiveContent) TextAlign.Start else TextAlign.Center
+                        )
+                        val trustInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            shape = RoundedCornerShape(100.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                            ),
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .minimumInteractiveComponentSize()
+                                .vidoPressScale(trustInteraction, pressedScale = 0.96f)
+                                .clip(RoundedCornerShape(100.dp))
+                                .clickable(
+                                    interactionSource = trustInteraction,
+                                    indication = ripple()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Lock,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.on_device_pill_label),
-                                        fontFamily = BodyFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    onOpenOnDeviceProof()
                                 }
+                                .testTag("on_device_trust_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.on_device_pill_label),
+                                    fontFamily = BodyFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
+                }
+            }
+
+            // Remote Config Announcement Banner (shown only when enabled & not dismissed)
+            if (announcement != null && announcement.isDisplayable) {
+                item(key = "remote_announcement_${announcement.id}") {
+                    AnnouncementBanner(
+                        announcement = announcement,
+                        onOpenUrl = onOpenExternalUrl,
+                        onDismiss = onDismissAnnouncement
+                    )
                 }
             }
 
@@ -304,21 +341,32 @@ fun HomeScreen(
                     val pasteInteraction = remember { MutableInteractionSource() }
                     val clearInteraction = remember { MutableInteractionSource() }
 
+                    val pillElevation by animateDpAsState(
+                        targetValue = if (isFocused) 26.dp else 16.dp,
+                        animationSpec = VidoMotion.dpSpring(),
+                        label = "input_pill_elevation"
+                    )
+                    val pillBorderColor by animateColorAsState(
+                        targetValue = if (isFocused) {
+                            MaterialTheme.colorScheme.onBackground.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+                        },
+                        animationSpec = VidoMotion.fluidTween(200),
+                        label = "input_pill_border"
+                    )
+
                     Surface(
                         shape = pillShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.96f),
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (isFocused) {
-                                MaterialTheme.colorScheme.onBackground.copy(alpha = 0.18f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-                            }
+                            color = pillBorderColor
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .shadow(
-                                elevation = if (isFocused) 24.dp else 16.dp,
+                                elevation = pillElevation,
                                 shape = pillShape,
                                 ambientColor = if (isFocused) deepShadow else softShadow,
                                 spotColor = if (isFocused) deepShadow else softShadow
@@ -386,22 +434,63 @@ fun HomeScreen(
                                 )
                             }
 
+                            val showSend = urlInput.isNotBlank() || isLoading
+
+                            // Compact clear button appears smoothly only when text is entered
+                            AnimatedVisibility(
+                                visible = urlInput.isNotEmpty() && !isLoading,
+                                enter = fadeIn(VidoMotion.fluidTween(180)) + scaleIn(initialScale = 0.8f),
+                                exit = fadeOut(VidoMotion.fluidTween(130)) + scaleOut(targetScale = 0.8f)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(34.dp)
+                                        .vidoPressScale(clearInteraction, pressedScale = 0.9f)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = clearInteraction,
+                                            indication = ripple(bounded = false, radius = 20.dp)
+                                        ) {
+                                            onUrlChange("")
+                                            onClearError()
+                                        }
+                                        .testTag("clear_url_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear URL",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            // Unified animated action slot: Paste pill when idle, solid-black Send circle when URL/text entered
                             AnimatedContent(
-                                targetState = urlInput.isEmpty(),
+                                targetState = showSend,
                                 transitionSpec = {
-                                    (fadeIn(VidoMotion.fluidTween(180)) + scaleIn(initialScale = 0.9f))
-                                        .togetherWith(fadeOut(VidoMotion.fluidTween(140)) + scaleOut(targetScale = 0.9f))
+                                    (fadeIn(VidoMotion.fluidTween(220)) +
+                                        scaleIn(initialScale = 0.80f, animationSpec = VidoMotion.pressSpring()) +
+                                        slideInVertically(VidoMotion.fluidOffsetTween(200)) { if (targetState) it / 4 else -it / 4 })
+                                        .togetherWith(
+                                            fadeOut(VidoMotion.fluidTween(140)) +
+                                                scaleOut(targetScale = 0.80f) +
+                                                slideOutVertically(VidoMotion.fluidOffsetTween(140)) { if (targetState) -it / 4 else it / 4 }
+                                        )
+                                        .using(SizeTransform(clip = false))
                                 },
-                                label = "inline_paste_or_clear"
-                            ) { empty ->
-                                if (empty) {
+                                label = "input_paste_to_send"
+                            ) { hasInput ->
+                                if (!hasInput) {
                                     Surface(
-                                        shape = RoundedCornerShape(20.dp),
+                                        shape = RoundedCornerShape(24.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         modifier = Modifier
-                                            .minimumInteractiveComponentSize()
+                                            .heightIn(min = 48.dp)
                                             .vidoPressScale(pasteInteraction, pressedScale = 0.94f)
-                                            .clip(RoundedCornerShape(20.dp))
+                                            .clip(RoundedCornerShape(24.dp))
                                             .clickable(
                                                 interactionSource = pasteInteraction,
                                                 indication = ripple()
@@ -417,15 +506,15 @@ fun HomeScreen(
                                             .testTag("paste_url_button")
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(
                                                 imageVector = VidoIcons.Rounded.ContentPaste,
                                                 contentDescription = stringResource(R.string.action_paste),
                                                 tint = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
                                             Text(
                                                 text = stringResource(R.string.action_paste),
@@ -437,81 +526,47 @@ fun HomeScreen(
                                         }
                                     }
                                 } else {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .size(34.dp)
-                                            .vidoPressScale(clearInteraction, pressedScale = 0.9f)
+                                            .size(48.dp)
+                                            .vidoPressScale(submitInteraction, pressedScale = 0.92f)
                                             .clip(CircleShape)
                                             .clickable(
-                                                interactionSource = clearInteraction,
-                                                indication = ripple(bounded = false, radius = 20.dp)
+                                                enabled = !isLoading,
+                                                interactionSource = submitInteraction,
+                                                indication = ripple(color = MaterialTheme.colorScheme.onPrimary)
                                             ) {
-                                                onUrlChange("")
-                                                onClearError()
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onAnalyzeClick(null)
                                             }
-                                            .testTag("clear_url_button")
+                                            .testTag("inspect_formats_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Clear URL",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Crisp Solid-Black Circular Submit Button
-                            val canSubmit = urlInput.isNotBlank() && !isLoading
-                            Surface(
-                                shape = CircleShape,
-                                color = if (canSubmit || isLoading) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .vidoPressScale(submitInteraction, pressedScale = 0.92f)
-                                    .clip(CircleShape)
-                                    .clickable(
-                                        enabled = !isLoading,
-                                        interactionSource = submitInteraction,
-                                        indication = ripple(color = MaterialTheme.colorScheme.onPrimary)
-                                    ) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onAnalyzeClick(null)
-                                    }
-                                    .testTag("inspect_formats_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    AnimatedContent(
-                                        targetState = isLoading,
-                                        transitionSpec = {
-                                            fadeIn(VidoMotion.fluidTween(180))
-                                                .togetherWith(fadeOut(VidoMotion.fluidTween(150)))
-                                        },
-                                        label = "submit_arrow_state"
-                                    ) { loading ->
-                                        if (loading) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.onPrimary
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = VidoIcons.Rounded.ArrowUpward,
-                                                contentDescription = stringResource(R.string.action_analyze),
-                                                tint = if (canSubmit) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AnimatedContent(
+                                                targetState = isLoading,
+                                                transitionSpec = {
+                                                    fadeIn(VidoMotion.fluidTween(180))
+                                                        .togetherWith(fadeOut(VidoMotion.fluidTween(150)))
                                                 },
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                                                label = "submit_arrow_state"
+                                            ) { loading ->
+                                                if (loading) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = VidoIcons.Rounded.ArrowUpward,
+                                                        contentDescription = stringResource(R.string.action_analyze),
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -521,14 +576,10 @@ fun HomeScreen(
                 }
             }
 
-            // Smart One-Tap Clipboard Pill (only visible when a valid URL is on the clipboard)
-            item {
-                AnimatedVisibility(
-                    visible = clipboardUrl != null && urlInput.isBlank(),
-                    enter = VidoMotion.smoothExpand(),
-                    exit = VidoMotion.smoothCollapse()
-                ) {
-                    val detected = clipboardUrl ?: return@AnimatedVisibility
+            // Smart One-Tap Clipboard Pill (only emitted when a valid URL is on the clipboard so no phantom gap appears)
+            if (clipboardUrl != null && urlInput.isBlank()) {
+                item(key = "home_clipboard_suggestion") {
+                    val detected = clipboardUrl ?: return@item
                     val clipInteraction = remember { MutableInteractionSource() }
                     Surface(
                         shape = RoundedCornerShape(22.dp),
@@ -588,13 +639,9 @@ fun HomeScreen(
             }
 
             // Clean Monochrome Error / Verification Card
-            item {
-                AnimatedVisibility(
-                    visible = hasError,
-                    enter = VidoMotion.smoothExpand(),
-                    exit = VidoMotion.smoothCollapse()
-                ) {
-                    val err = extractionState as? ExtractionUiState.Error ?: return@AnimatedVisibility
+            if (hasError) {
+                item(key = "home_error_card") {
+                    val err = extractionState as? ExtractionUiState.Error ?: return@item
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.96f),
@@ -739,12 +786,8 @@ fun HomeScreen(
             }
 
             // Smooth monochrome shimmer preview card while inspecting URL
-            item {
-                AnimatedVisibility(
-                    visible = isLoading,
-                    enter = VidoMotion.smoothExpand(),
-                    exit = VidoMotion.smoothCollapse()
-                ) {
+            if (isLoading) {
+                item(key = "home_loading_shimmer") {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
@@ -947,9 +990,38 @@ fun HomeScreen(
                 }
             }
 
-            // Whisper-quiet permission note (hidden while typing to stay uncluttered)
-            if (!isKeyboardOpen) {
-                item {
+            // Remote Config Sponsor Carousel (hidden only when empty/disabled)
+            if (sponsors.isNotEmpty()) {
+                item(key = "home_sponsors") {
+                    VidoStaggeredReveal(
+                        index = 2,
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = VidoMotion.fluidTween(260),
+                                placementSpec = VidoMotion.fluidSpring(),
+                                fadeOutSpec = VidoMotion.fluidTween(180)
+                            )
+                            .padding(top = 12.dp)
+                    ) {
+                        SponsorCarousel(
+                            sponsors = sponsors,
+                            onOpenUrl = onOpenExternalUrl,
+                            onCopyPromoCode = onCopyPromoCode
+                        )
+                    }
+                }
+            }
+
+            // Whisper-quiet permission note
+            item(key = "home_permission_note") {
+                VidoStaggeredReveal(
+                    index = 3,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = VidoMotion.fluidTween(260),
+                        placementSpec = VidoMotion.fluidSpring(),
+                        fadeOutSpec = VidoMotion.fluidTween(180)
+                    )
+                ) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = stringResource(R.string.home_authorized_notice_short),
@@ -964,6 +1036,20 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+
+        AnimatedVisibility(
+            visible = socials.isNotEmpty(),
+            enter = fadeIn(VidoMotion.fluidTween(220)) + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(VidoMotion.fluidTween(150)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 12.dp, end = 20.dp)
+        ) {
+            HomeSocialsBar(
+                socials = socials,
+                onOpenUrl = onOpenExternalUrl
+            )
         }
     }
 

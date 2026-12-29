@@ -56,6 +56,10 @@ class PreferencesDataStore @Inject constructor(
         val LAST_YTDLP_UPDATE_CHECK_MS = longPreferencesKey("last_ytdlp_update_check_ms")
         val LAST_NOTIFIED_APP_TAG = stringPreferencesKey("last_notified_app_tag")
         val LAST_NOTIFIED_YTDLP_TAG = stringPreferencesKey("last_notified_ytdlp_tag")
+        val REMOTE_CONFIG_JSON = stringPreferencesKey("remote_config_json")
+        val REMOTE_CONFIG_ETAG = stringPreferencesKey("remote_config_etag")
+        val LAST_REMOTE_CONFIG_CHECK_MS = longPreferencesKey("last_remote_config_check_ms")
+        val DISMISSED_ANNOUNCEMENT_ID = stringPreferencesKey("dismissed_announcement_id")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.vidoPrefsDataStore.data.map { prefs ->
@@ -95,7 +99,11 @@ class PreferencesDataStore @Inject constructor(
             lastAppUpdateCheckMs = prefs[Keys.LAST_APP_UPDATE_CHECK_MS] ?: 0L,
             lastYtDlpUpdateCheckMs = prefs[Keys.LAST_YTDLP_UPDATE_CHECK_MS] ?: 0L,
             lastNotifiedAppTag = prefs[Keys.LAST_NOTIFIED_APP_TAG],
-            lastNotifiedYtDlpTag = prefs[Keys.LAST_NOTIFIED_YTDLP_TAG]
+            lastNotifiedYtDlpTag = prefs[Keys.LAST_NOTIFIED_YTDLP_TAG],
+            remoteConfigJson = prefs[Keys.REMOTE_CONFIG_JSON],
+            remoteConfigEtag = prefs[Keys.REMOTE_CONFIG_ETAG],
+            lastRemoteConfigCheckMs = prefs[Keys.LAST_REMOTE_CONFIG_CHECK_MS] ?: 0L,
+            dismissedAnnouncementId = prefs[Keys.DISMISSED_ANNOUNCEMENT_ID]
         )
     }
 
@@ -156,6 +164,19 @@ class PreferencesDataStore @Inject constructor(
     suspend fun updateLastNotifiedYtDlpTag(tag: String?) = edit {
         val cleaned = tag?.trim().orEmpty()
         if (cleaned.isEmpty()) it.remove(Keys.LAST_NOTIFIED_YTDLP_TAG) else it[Keys.LAST_NOTIFIED_YTDLP_TAG] = cleaned
+    }
+    suspend fun updateRemoteConfigCache(rawJson: String, etag: String?, checkedAtMs: Long) = edit {
+        it[Keys.REMOTE_CONFIG_JSON] = rawJson
+        val cleanEtag = etag?.trim().orEmpty()
+        if (cleanEtag.isEmpty()) it.remove(Keys.REMOTE_CONFIG_ETAG) else it[Keys.REMOTE_CONFIG_ETAG] = cleanEtag
+        it[Keys.LAST_REMOTE_CONFIG_CHECK_MS] = checkedAtMs.coerceAtLeast(0L)
+    }
+    suspend fun updateLastRemoteConfigCheckMs(checkedAtMs: Long) = edit {
+        it[Keys.LAST_REMOTE_CONFIG_CHECK_MS] = checkedAtMs.coerceAtLeast(0L)
+    }
+    suspend fun updateDismissedAnnouncementId(id: String?) = edit {
+        val cleaned = id?.trim().orEmpty()
+        if (cleaned.isEmpty()) it.remove(Keys.DISMISSED_ANNOUNCEMENT_ID) else it[Keys.DISMISSED_ANNOUNCEMENT_ID] = cleaned
     }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {

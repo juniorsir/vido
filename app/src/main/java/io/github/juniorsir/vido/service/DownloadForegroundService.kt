@@ -12,8 +12,10 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import io.github.juniorsir.vido.MainActivity
 import io.github.juniorsir.vido.R
+import io.github.juniorsir.vido.core.util.MediaUtils
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -173,20 +175,31 @@ class DownloadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (summary.title.isNotBlank()) summary.title else "Preparing download queue"
-        val subtitle = if (summary.activeCount > 1) {
-            "${summary.stageLabel.ifBlank { "Starting engine..." }} · ${summary.activeCount} active"
+        val title = if (summary.title.isNotBlank()) {
+            summary.title
         } else {
-            summary.stageLabel.ifBlank { "Starting engine..." }
+            getString(R.string.notification_download_preparing_title)
         }
+        val stage = summary.stageLabel.ifBlank { getString(R.string.notification_download_starting) }
+        val collapsedSubtitle = formatCollapsedSubtitle(summary, stage)
+        val expandedDetails = formatExpandedDetails(summary, stage)
+        val subText = formatQueueSubText(summary, getString(R.string.notification_subtext_queue))
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ACTIVE_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_stat_download)
+            .setColor(ContextCompat.getColor(this, R.color.vido_notification_accent))
             .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentText(collapsedSubtitle)
+            .setSubText(subText)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(expandedDetails)
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setProgress(100, summary.progressPercent, summary.progressPercent <= 0)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
@@ -210,8 +223,8 @@ class DownloadForegroundService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, getString(R.string.action_pause), pausePi)
-            builder.addAction(0, getString(R.string.action_cancel), cancelPi)
+            builder.addAction(R.drawable.ic_notif_pause, getString(R.string.action_pause), pausePi)
+            builder.addAction(R.drawable.ic_notif_cancel, getString(R.string.action_cancel), cancelPi)
         }
 
         return builder.build()
@@ -248,7 +261,82 @@ class DownloadForegroundService : Service() {
             ) {
                 return true
             }
-            return elapsedMs >= NOTIFY_MIN_INTERVAL_MS && previous.progressPercent != next.progressPercent
+            return elapsedMs >= NOTIFY_MIN_INTERVAL_MS && (
+                previous.progressPercent != next.progressPercent ||
+                    previous.speedBytesPerSec != next.speedBytesPerSec ||
+                    previous.etaSeconds != next.etaSeconds
+                )
+        }
+
+        internal fun formatQueueSubText(
+            summary: QueueNotificationSummary,
+            defaultLabel: String
+        ): String = when {
+            summary.activeCount > 1 -> "${summary.activeCount} active"
+            summary.queuedCount > 0 -> "${summary.queuedCount} waiting"
+            else -> defaultLabel
+        }
+
+        internal fun formatCollapsedSubtitle(
+            summary: QueueNotificationSummary,
+            stage: String
+        ): String {
+            val parts = mutableListOf<String>()
+            if (summary.progressPercent in 1..99 && stage.equals("Downloading", ignoreCase = true)) {
+                parts += "${summary.progressPercent}%"
+            } else {
+                parts += stage
+            }
+            if (summary.speedBytesPerSec > 0L) {
+                parts += MediaUtils.formatSpeed(summary.speedBytesPerSec)
+            }
+            val eta = summary.etaSeconds
+            if (eta != null && eta >= 0L) {
+                parts += "${MediaUtils.formatEta(eta)} left"
+            }
+            return parts.joinToString(" · ")
+        }
+
+        internal fun formatExpandedDetails(
+            summary: QueueNotificationSummary,
+            stage: String
+        ): String {
+            val lines = mutableListOf<String>()
+            val headline = if (summary.progressPercent in 1..99) {
+                "$stage · ${summary.progressPercent}%"
+            } else {
+                stage
+            }
+            lines += headline
+
+            val metrics = mutableListOf<String>()
+            val total = summary.totalBytes
+            if (summary.downloadedBytes > 0L) {
+                val transferred = MediaUtils.formatBytes(summary.downloadedBytes)
+                metrics += if (total != null && total > 0L) {
+                    "$transferred / ${MediaUtils.formatBytes(total)}"
+                } else {
+                    transferred
+                }
+            }
+            if (summary.speedBytesPerSec > 0L) {
+                metrics += MediaUtils.formatSpeed(summary.speedBytesPerSec)
+            }
+            val eta = summary.etaSeconds
+            if (eta != null && eta >= 0L) {
+                metrics += "${MediaUtils.formatEta(eta)} remaining"
+            }
+            if (metrics.isNotEmpty()) {
+                lines += metrics.joinToString(" · ")
+            }
+            if (summary.activeCount > 1 || summary.queuedCount > 0) {
+                val queueInfo = buildList {
+                    if (summary.activeCount > 1) add("${summary.activeCount} active")
+                    if (summary.queuedCount > 0) add("${summary.queuedCount} queued")
+                }.joinToString(" · ")
+                lines += queueInfo
+            }
+            return lines.joinToString("\n")
         }
 
         fun createNotificationChannels(context: Context) {

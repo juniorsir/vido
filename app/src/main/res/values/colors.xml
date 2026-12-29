@@ -3,4 +3,7 @@
     <color name="vido_white_bg">#FFFFFF</color>
     <color name="vido_black_primary">#0A0A0A</color>
     <color name="vido_icon_bg">#F7F8FC</color>
+    <color name="vido_notification_accent">#18181B</color>
+    <color name="vido_notification_success">#15803D</color>
+    <color name="vido_notification_error">#B91C1C</color>
 </resources>

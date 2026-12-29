@@ -27,20 +27,27 @@ import io.github.juniorsir.vido.data.local.PreferencesDataStore
 import io.github.juniorsir.vido.data.repository.DownloadRepository
 import io.github.juniorsir.vido.data.storage.MediaStoragePublisher
 import io.github.juniorsir.vido.core.model.DiagnosticLogEntry
+import io.github.juniorsir.vido.core.model.RemoteConfigFetchResult
+import io.github.juniorsir.vido.core.model.RemoteConfigPayload
+import io.github.juniorsir.vido.core.model.RemoteUrlValidator
 import io.github.juniorsir.vido.engine.CookieStore
 import io.github.juniorsir.vido.engine.CookieStoreStatus
 import io.github.juniorsir.vido.engine.EngineDiagnosticsManager
 import io.github.juniorsir.vido.engine.EngineManager
 import io.github.juniorsir.vido.engine.GitHubAppUpdateManager
+import io.github.juniorsir.vido.engine.RemoteConfigManager
 import io.github.juniorsir.vido.engine.YouTubeBotCheckException
 import io.github.juniorsir.vido.engine.YtDlpManager
 import io.github.juniorsir.vido.service.DownloadManager
+import io.github.juniorsir.vido.service.UpdateCoordinator
 import io.github.juniorsir.vido.service.UpdateNotificationHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -84,7 +91,9 @@ class VidoMainViewModel @Inject constructor(
     private val downloadManager: DownloadManager,
     private val storagePublisher: MediaStoragePublisher,
     private val gitHubAppUpdateManager: GitHubAppUpdateManager,
-    private val updateNotificationHelper: UpdateNotificationHelper
+    private val updateNotificationHelper: UpdateNotificationHelper,
+    private val updateCoordinator: UpdateCoordinator,
+    private val remoteConfigManager: RemoteConfigManager
 ) : ViewModel() {
 
     val engineState: StateFlow<EngineState> = engineManager.state
@@ -153,8 +162,16 @@ class VidoMainViewModel @Inject constructor(
     private val _appUpdateInstallState = MutableStateFlow<AppUpdateInstallState>(AppUpdateInstallState.Idle)
     val appUpdateInstallState: StateFlow<AppUpdateInstallState> = _appUpdateInstallState.asStateFlow()
 
+    private val _remoteConfig = MutableStateFlow<RemoteConfigPayload?>(null)
+    val remoteConfig: StateFlow<RemoteConfigPayload?> = _remoteConfig.asStateFlow()
+
+    private val _isCheckingRemoteConfig = MutableStateFlow(false)
+    val isCheckingRemoteConfig: StateFlow<Boolean> = _isCheckingRemoteConfig.asStateFlow()
+
     private var appUpdateDownloadJob: Job? = null
     private var ytDlpCheckJob: Job? = null
+    private var remoteConfigCheckJob: Job? = null
+    private var bypassedAppUpdateTag: String? = null
 
     private val _openReleasePageEvent = MutableSharedFlow<String>(extraBufferCapacity = 2)
     val openReleasePageEvent: SharedFlow<String> = _openReleasePageEvent.asSharedFlow()
@@ -172,11 +189,100 @@ class VidoMainViewModel @Inject constructor(
     val cookieError: StateFlow<String?> = _cookieError.asStateFlow()
 
     private var pendingRetryUrlAfterCookies: String? = null
+    private var inAppEngineUpdateActive: Boolean = false
 
     init {
         refreshTempCacheSize()
         refreshCookieStatus()
         observeQueueForRuntimeCacheRefresh()
+        hydrateCachedRemoteConfig()
+        observeBackgroundUpdateState()
+    }
+
+    private fun observeBackgroundUpdateState() {
+        viewModelScope.launch {
+            updateCoordinator.appInstallState.collect { state ->
+                if (state !is AppUpdateInstallState.Idle) {
+                    _appUpdateInstallState.value = state
+                }
+            }
+        }
+        viewModelScope.launch {
+            updateCoordinator.engineUpdateState.collect { state ->
+                when (state) {
+                    is UpdateCheckResult.Idle -> Unit
+                    is UpdateCheckResult.Updated -> {
+                        if (!inAppEngineUpdateActive && appUpdateDownloadJob?.isActive != true) {
+                            engineManager.refreshFromDisk()
+                            _pendingUpdate.value = null
+                            val upToDate = UpdateCheckResult.UpToDate(state.newVersion)
+                            _updateState.value = upToDate
+                            updateCoordinator.setPendingEngineCandidate(null)
+                            updateCoordinator.updateEngineState(upToDate)
+                            _snackbarEvents.tryEmit("Engine updated to ${state.newVersion}")
+                        } else {
+                            _updateState.value = state
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        if (!inAppEngineUpdateActive && updateCoordinator.latestEngineCandidate == null) {
+                            engineManager.refreshFromDisk()
+                            _pendingUpdate.value = null
+                        }
+                        _updateState.value = state
+                    }
+                    else -> {
+                        _updateState.value = state
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hydrateCachedRemoteConfig() {
+        viewModelScope.launch {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            val cached = remoteConfigManager.parseConfig(prefs.remoteConfigJson)
+            if (cached != null && _remoteConfig.value == null) {
+                _remoteConfig.value = cached
+            }
+        }
+    }
+
+    fun dismissAnnouncement(id: String) {
+        viewModelScope.launch {
+            preferencesDataStore.updateDismissedAnnouncementId(id)
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    fun refreshRemoteConfig(
+        forceRefresh: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (remoteConfigCheckJob?.isActive == true) return
+        remoteConfigCheckJob = viewModelScope.launch {
+            _isCheckingRemoteConfig.value = true
+            try {
+                val prefs = preferencesDataStore.preferencesFlow.first()
+                when (val result = remoteConfigManager.fetchConfig(forceRefresh = forceRefresh, nowMs = nowMs)) {
+                    is RemoteConfigFetchResult.Success -> {
+                        _remoteConfig.value = result.config
+                        applyRemoteUpdates(result.config, prefs, notify = true)
+                    }
+                    is RemoteConfigFetchResult.Failed -> {
+                        if (result.cachedConfig != null && _remoteConfig.value == null) {
+                            _remoteConfig.value = result.cachedConfig
+                        }
+                    }
+                }
+            } finally {
+                _isCheckingRemoteConfig.value = false
+            }
+        }
     }
 
     private fun observeQueueForRuntimeCacheRefresh() {
@@ -294,25 +400,145 @@ class VidoMainViewModel @Inject constructor(
     }
 
     fun onAppForegrounded(nowMs: Long = System.currentTimeMillis()) {
-        viewModelScope.launch {
+        if (remoteConfigCheckJob?.isActive == true) return
+        remoteConfigCheckJob = viewModelScope.launch {
             val prefs = preferencesDataStore.preferencesFlow.first()
             if (!prefs.authorizedUseAcknowledged) return@launch
 
-            if (shouldRunAutoCheck(nowMs, prefs.lastYtDlpUpdateCheckMs)) {
-                checkYtDlpUpdatesWhenReady(nowMs = nowMs, force = false)
+            val cached = _remoteConfig.value ?: remoteConfigManager.parseConfig(prefs.remoteConfigJson)?.also {
+                _remoteConfig.value = it
             }
+            val pollCooldownMs = RemoteConfigManager.resolvePollCooldownMs(cached)
 
-            if (prefs.githubReleaseRepo.isBlank()) {
-                if (_appReleaseState.value is AppReleaseState.Idle) {
-                    _appReleaseState.value = AppReleaseState.NotConfigured
+            if (shouldRunAutoCheck(nowMs, prefs.lastRemoteConfigCheckMs, pollCooldownMs)) {
+                _isCheckingRemoteConfig.value = true
+                try {
+                    when (val result = remoteConfigManager.fetchConfig(nowMs = nowMs)) {
+                        is RemoteConfigFetchResult.Success -> {
+                            _remoteConfig.value = result.config
+                            applyRemoteUpdates(result.config, prefs, notify = true)
+                        }
+                        is RemoteConfigFetchResult.Failed -> {
+                            if (result.cachedConfig != null && _remoteConfig.value == null) {
+                                _remoteConfig.value = result.cachedConfig
+                            }
+                            // Fallback to direct GitHub checks only when Remote Config endpoint fails.
+                            if (shouldRunAutoCheck(nowMs, prefs.lastYtDlpUpdateCheckMs)) {
+                                checkYtDlpUpdatesWhenReady(nowMs = nowMs, force = false)
+                            }
+                            val fallbackRepo = prefs.githubReleaseRepo.trim()
+                                .ifEmpty { io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO.trim() }
+                            if (fallbackRepo.isEmpty()) {
+                                if (_appReleaseState.value is AppReleaseState.Idle) {
+                                    _appReleaseState.value = AppReleaseState.NotConfigured
+                                }
+                            } else if (prefs.autoCheckAppUpdates && shouldRunAutoCheck(nowMs, prefs.lastAppUpdateCheckMs)) {
+                                checkForAppUpdate(
+                                    repoInput = fallbackRepo,
+                                    userInitiated = false,
+                                    nowMs = nowMs
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    _isCheckingRemoteConfig.value = false
                 }
-            } else if (prefs.autoCheckAppUpdates && shouldRunAutoCheck(nowMs, prefs.lastAppUpdateCheckMs)) {
-                checkForAppUpdate(
-                    repoInput = prefs.githubReleaseRepo,
-                    userInitiated = false,
-                    nowMs = nowMs
-                )
+            } else if (cached != null && _appReleaseState.value is AppReleaseState.Idle) {
+                applyRemoteUpdates(cached, prefs, notify = false)
             }
+        }
+    }
+
+    private suspend fun applyRemoteUpdates(
+        config: RemoteConfigPayload,
+        prefs: AppPreferences,
+        notify: Boolean
+    ) {
+        val forceRequired = RemoteConfigManager.isAppUpdateRequired(config)
+        if (prefs.autoCheckAppUpdates || forceRequired) {
+            val repoSlug = GitHubAppUpdateManager.normalizeRepoSlug(prefs.githubReleaseRepo)
+                ?: io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO
+            val appState = RemoteConfigManager.evaluateAppUpdate(config = config, repoSlug = repoSlug)
+            _appReleaseState.value = appState
+            when (appState) {
+                is AppReleaseState.UpdateAvailable -> {
+                    val alreadyShowingSame = _appUpdatePrompt.value?.release?.tagName == appState.release.tagName
+                    val bypassedSame = bypassedAppUpdateTag == appState.release.tagName
+                    if (!alreadyShowingSame && !bypassedSame) {
+                        _appUpdatePrompt.value = appState
+                    }
+                    updateCoordinator.setPendingAppRelease(appState.release)
+                    if (notify) {
+                        val latestPrefs = preferencesDataStore.preferencesFlow.first()
+                        if (shouldNotifyUpdate(appState.release.tagName, latestPrefs.lastNotifiedAppTag)) {
+                            val posted = updateNotificationHelper.notifyAppUpdateAvailable(appState.release)
+                            if (posted) {
+                                preferencesDataStore.updateLastNotifiedAppTag(appState.release.tagName)
+                            }
+                        }
+                    }
+                }
+                is AppReleaseState.UpToDate -> {
+                    bypassedAppUpdateTag = null
+                    _appUpdatePrompt.value = null
+                    updateNotificationHelper.cancelAppUpdateNotification()
+                }
+                else -> Unit
+            }
+        }
+
+        if (ytDlpCheckJob?.isActive != true &&
+            !updateCoordinator.isBackgroundRunning.value &&
+            _updateState.value !is UpdateCheckResult.Updating &&
+            _updateState.value !is UpdateCheckResult.Updated
+        ) {
+            ytDlpCheckJob = viewModelScope.launch {
+                val readyState = awaitEngineReady() ?: return@launch
+                if (updateCoordinator.isBackgroundRunning.value || _updateState.value is UpdateCheckResult.Updating) {
+                    return@launch
+                }
+                val ytdlpResult = ytDlpManager.evaluateRemoteUpdate(
+                    remote = config.ytdlp,
+                    knownBinaryVersion = readyState.ytDlp.version
+                )
+                if (updateCoordinator.isBackgroundRunning.value || _updateState.value is UpdateCheckResult.Updating) {
+                    return@launch
+                }
+                when (ytdlpResult) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val latestPrefs = preferencesDataStore.preferencesFlow.first()
+                        _pendingUpdate.value = ytdlpResult
+                        _updateState.value = ytdlpResult
+                        updateCoordinator.setPendingEngineCandidate(ytdlpResult)
+                        if (notify && shouldNotifyUpdate(ytdlpResult.latestVersion, latestPrefs.lastNotifiedYtDlpTag)) {
+                            val posted = updateNotificationHelper.notifyYtDlpUpdateAvailable(
+                                latestVersion = ytdlpResult.latestVersion,
+                                candidate = ytdlpResult
+                            )
+                            if (posted) {
+                                preferencesDataStore.updateLastNotifiedYtDlpTag(ytdlpResult.latestVersion)
+                            }
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        _pendingUpdate.value = null
+                        _updateState.value = ytdlpResult
+                        updateNotificationHelper.cancelYtDlpUpdateNotification()
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitEngineReady(): EngineState? {
+        val current = engineState.value
+        if (current.isReady) return current
+        val verified = runCatching { engineManager.verifyStandbyOrInstalled() }.getOrNull()
+        if (verified?.isReady == true) return verified
+        return withTimeoutOrNull(15_000L) {
+            engineState.first { it.isReady }
         }
     }
 
@@ -326,16 +552,30 @@ class VidoMainViewModel @Inject constructor(
                 } else {
                     viewModelScope.launch {
                         val prefs = preferencesDataStore.preferencesFlow.first()
-                        val repo = prefs.githubReleaseRepo.trim()
-                        if (repo.isEmpty()) return@launch
+                        val repoSlug = GitHubAppUpdateManager.normalizeRepoSlug(prefs.githubReleaseRepo)
+                            ?: io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO
                         _appReleaseState.value = AppReleaseState.Checking
-                        val result = gitHubAppUpdateManager.fetchLatestRelease(
-                            GitHubAppUpdateManager.normalizeRepoSlug(repo) ?: repo
-                        )
+                        val remoteResult = remoteConfigManager.fetchConfig(forceRefresh = false)
+                        val remoteConfig = when (remoteResult) {
+                            is RemoteConfigFetchResult.Success -> remoteResult.config.also { _remoteConfig.value = it }
+                            is RemoteConfigFetchResult.Failed -> remoteResult.cachedConfig
+                        }
+                        val result = if (remoteConfig != null) {
+                            RemoteConfigManager.evaluateAppUpdate(config = remoteConfig, repoSlug = repoSlug)
+                        } else {
+                            if (repoSlug.isBlank()) {
+                                _appReleaseState.value = AppReleaseState.NotConfigured
+                                return@launch
+                            }
+                            gitHubAppUpdateManager.fetchLatestRelease(repoSlug)
+                        }
                         _appReleaseState.value = result
                         if (result is AppReleaseState.UpdateAvailable) {
                             startAppUpdateFlow(result)
                         } else if (result is AppReleaseState.UpToDate) {
+                            bypassedAppUpdateTag = null
+                            _appUpdatePrompt.value = null
+                            updateNotificationHelper.cancelAppUpdateNotification()
                             _snackbarEvents.tryEmit("Vido v${result.currentVersion} is up to date")
                         } else if (result is AppReleaseState.Failed) {
                             _snackbarEvents.tryEmit(result.message)
@@ -351,16 +591,29 @@ class VidoMainViewModel @Inject constructor(
                     installRequiredUpdate()
                 } else {
                     viewModelScope.launch {
-                        val readyState = engineState.first { it.isReady }
+                        val readyState = awaitEngineReady() ?: run {
+                            _snackbarEvents.tryEmit("Engine is not ready yet. Please try again.")
+                            return@launch
+                        }
                         val result = ytDlpManager.checkForUpdates(knownBinaryVersion = readyState.ytDlp.version)
-                        if (result is UpdateCheckResult.UpdateAvailable) {
-                            _pendingUpdate.value = result
-                            _updateState.value = result
-                            installRequiredUpdate()
-                        } else if (result is UpdateCheckResult.UpToDate) {
-                            _snackbarEvents.tryEmit("Engine is up to date")
-                        } else if (result is UpdateCheckResult.Failed) {
-                            _snackbarEvents.tryEmit(result.error)
+                        when (result) {
+                            is UpdateCheckResult.UpdateAvailable -> {
+                                _pendingUpdate.value = result
+                                _updateState.value = result
+                                installRequiredUpdate()
+                            }
+                            is UpdateCheckResult.UpToDate -> {
+                                _pendingUpdate.value = null
+                                _updateState.value = result
+                                _snackbarEvents.tryEmit("Engine is up to date")
+                            }
+                            is UpdateCheckResult.RestrictedByChannel -> {
+                                _snackbarEvents.tryEmit(result.message)
+                            }
+                            is UpdateCheckResult.Failed -> {
+                                _snackbarEvents.tryEmit(result.error)
+                            }
+                            else -> Unit
                         }
                     }
                 }
@@ -370,7 +623,11 @@ class VidoMainViewModel @Inject constructor(
 
     private fun startAppUpdateFlow(available: AppReleaseState.UpdateAvailable) {
         val release = available.release
-        if (!release.apkDownloadUrl.isNullOrBlank()) {
+        val needsEngineUpdate = _pendingUpdate.value != null && _updateState.value !is UpdateCheckResult.Updated
+        if (needsEngineUpdate) {
+            _appUpdatePrompt.value = available
+            installCombinedUpdate(release)
+        } else if (!release.apkDownloadUrl.isNullOrBlank()) {
             _appUpdatePrompt.value = available
             downloadAndVerifyAppUpdate(release)
         } else {
@@ -384,17 +641,21 @@ class VidoMainViewModel @Inject constructor(
         force: Boolean = false
     ) {
         if (!force && ytDlpCheckJob?.isActive == true) return
-        if (!force && _updateState.value is UpdateCheckResult.Updating) return
+        if (!force && (updateCoordinator.isBackgroundRunning.value || _updateState.value is UpdateCheckResult.Updating)) return
         ytDlpCheckJob = viewModelScope.launch {
             preferencesDataStore.updateLastYtDlpUpdateCheckMs(nowMs)
-            val readyState = engineState.first { it.isReady }
+            val readyState = awaitEngineReady() ?: return@launch
             val result = ytDlpManager.checkForUpdates(knownBinaryVersion = readyState.ytDlp.version)
             if (result is UpdateCheckResult.UpdateAvailable) {
                 val prefs = preferencesDataStore.preferencesFlow.first()
                 _pendingUpdate.value = result
                 _updateState.value = result
+                updateCoordinator.setPendingEngineCandidate(result)
                 if (shouldNotifyUpdate(result.latestVersion, prefs.lastNotifiedYtDlpTag)) {
-                    val posted = updateNotificationHelper.notifyYtDlpUpdateAvailable(result.latestVersion)
+                    val posted = updateNotificationHelper.notifyYtDlpUpdateAvailable(
+                        latestVersion = result.latestVersion,
+                        candidate = result
+                    )
                     if (posted) {
                         preferencesDataStore.updateLastNotifiedYtDlpTag(result.latestVersion)
                     }
@@ -403,20 +664,130 @@ class VidoMainViewModel @Inject constructor(
         }
     }
 
+    private suspend fun resolvePendingEngineUpdate(): UpdateCheckResult.UpdateAvailable? {
+        val currentState = _updateState.value
+        val existing = _pendingUpdate.value
+        if (existing != null &&
+            currentState !is UpdateCheckResult.Updated &&
+            currentState !is UpdateCheckResult.UpToDate
+        ) {
+            return existing
+        }
+        val activeCheck = ytDlpCheckJob
+        if (activeCheck?.isActive == true) {
+            activeCheck.join()
+            val afterJoin = _pendingUpdate.value
+            if (afterJoin != null &&
+                _updateState.value !is UpdateCheckResult.Updated &&
+                _updateState.value !is UpdateCheckResult.UpToDate
+            ) {
+                return afterJoin
+            }
+            if (_updateState.value is UpdateCheckResult.UpToDate ||
+                _updateState.value is UpdateCheckResult.Updated
+            ) {
+                return null
+            }
+        }
+        val readyState = awaitEngineReady()
+        val config = _remoteConfig.value ?: run {
+            val prefs = preferencesDataStore.preferencesFlow.first()
+            remoteConfigManager.parseConfig(prefs.remoteConfigJson)
+        }
+        val evaluated = if (config != null) {
+            ytDlpManager.evaluateRemoteUpdate(
+                remote = config.ytdlp,
+                knownBinaryVersion = readyState?.ytDlp?.version
+            )
+        } else {
+            ytDlpManager.checkForUpdates(knownBinaryVersion = readyState?.ytDlp?.version)
+        }
+        return when (evaluated) {
+            is UpdateCheckResult.UpdateAvailable -> {
+                _pendingUpdate.value = evaluated
+                _updateState.value = evaluated
+                updateCoordinator.setPendingEngineCandidate(evaluated)
+                evaluated
+            }
+            is UpdateCheckResult.UpToDate -> {
+                _pendingUpdate.value = null
+                _updateState.value = evaluated
+                updateCoordinator.setPendingEngineCandidate(null)
+                null
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun resolvePendingAppUpdate(): AppReleaseState.UpdateAvailable? {
+        _appUpdatePrompt.value?.let { return it }
+        (_appReleaseState.value as? AppReleaseState.UpdateAvailable)?.let { return it }
+        val prefs = preferencesDataStore.preferencesFlow.first()
+        val config = _remoteConfig.value ?: remoteConfigManager.parseConfig(prefs.remoteConfigJson) ?: return null
+        val repoSlug = GitHubAppUpdateManager.normalizeRepoSlug(prefs.githubReleaseRepo)
+            ?: io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO
+        val evaluated = RemoteConfigManager.evaluateAppUpdate(config = config, repoSlug = repoSlug)
+        return (evaluated as? AppReleaseState.UpdateAvailable)?.also {
+            _appReleaseState.value = it
+            updateCoordinator.setPendingAppRelease(it.release)
+        }
+    }
+
     fun installRequiredUpdate() {
         val candidate = _pendingUpdate.value ?: return
-        if (_updateState.value is UpdateCheckResult.Updating) return
+        if (updateCoordinator.isBackgroundRunning.value ||
+            appUpdateDownloadJob?.isActive == true ||
+            _updateState.value is UpdateCheckResult.Updating
+        ) return
+        inAppEngineUpdateActive = true
         updateNotificationHelper.cancelYtDlpUpdateNotification()
         _updateState.value = UpdateCheckResult.Updating(candidate.latestVersion, "Downloading update...")
+        updateCoordinator.updateEngineState(_updateState.value)
         viewModelScope.launch {
-            val res = ytDlpManager.installVerifiedUpdate(candidate) { stage ->
-                _updateState.value = UpdateCheckResult.Updating(candidate.latestVersion, stage)
-            }
-            _updateState.value = res
-            if (res is UpdateCheckResult.Updated) {
-                preferencesDataStore.updateLastNotifiedYtDlpTag(null)
-                delay(650L)
-                _restartAppEvent.tryEmit(Unit)
+            try {
+                val res = ytDlpManager.installVerifiedUpdate(candidate) { stage ->
+                    val updating = UpdateCheckResult.Updating(candidate.latestVersion, stage)
+                    _updateState.value = updating
+                    updateCoordinator.updateEngineState(updating)
+                }
+                _updateState.value = res
+                updateCoordinator.updateEngineState(res)
+                if (res is UpdateCheckResult.Updated) {
+                    preferencesDataStore.updateLastNotifiedYtDlpTag(null)
+                    updateCoordinator.setPendingEngineCandidate(null)
+                    engineManager.refreshFromDisk()
+
+                    // If an app update is also pending, complete it in the same flow before restarting.
+                    val pendingApp = resolvePendingAppUpdate()
+                    if (pendingApp != null) {
+                        _pendingUpdate.value = null
+                        val upToDate = UpdateCheckResult.UpToDate(res.newVersion)
+                        _updateState.value = upToDate
+                        updateCoordinator.updateEngineState(upToDate)
+                        _appUpdatePrompt.value = pendingApp
+                        inAppEngineUpdateActive = false
+                        val release = pendingApp.release
+                        if (!release.apkDownloadUrl.isNullOrBlank()) {
+                            downloadAndVerifyAppUpdate(release)
+                        } else {
+                            RemoteUrlValidator.safeHttpsUrl(release.installActionUrl)?.let { safeUrl ->
+                                _openReleasePageEvent.tryEmit(safeUrl)
+                            }
+                        }
+                        return@launch
+                    }
+
+                    delay(650L)
+                    _restartAppEvent.tryEmit(Unit)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val failed = UpdateCheckResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Update failed. Please retry.")
+                _updateState.value = failed
+                updateCoordinator.updateEngineState(failed)
+            } finally {
+                inAppEngineUpdateActive = false
             }
         }
     }
@@ -482,6 +853,9 @@ class VidoMainViewModel @Inject constructor(
                     }
                 }
                 is AppReleaseState.UpToDate -> {
+                    bypassedAppUpdateTag = null
+                    _appUpdatePrompt.value = null
+                    updateNotificationHelper.cancelAppUpdateNotification()
                     if (userInitiated) {
                         _snackbarEvents.tryEmit("Vido v${result.currentVersion} is up to date")
                     }
@@ -498,26 +872,152 @@ class VidoMainViewModel @Inject constructor(
 
     fun openCurrentAppUpdatePrompt() {
         val current = _appReleaseState.value as? AppReleaseState.UpdateAvailable ?: return
+        bypassedAppUpdateTag = null
         _appUpdateInstallState.value = AppUpdateInstallState.Idle
         _appUpdatePrompt.value = current
     }
 
+    /** Dismisses the update prompt for the current session when Android cannot install the APK in place. */
+    fun bypassIncompatibleAppUpdate() {
+        bypassedAppUpdateTag = _appUpdatePrompt.value?.release?.tagName
+        _appUpdatePrompt.value = null
+        _appUpdateInstallState.value = AppUpdateInstallState.Idle
+    }
+
+    fun installCombinedUpdate(release: GitHubAppRelease) {
+        if (updateCoordinator.isBackgroundRunning.value ||
+            appUpdateDownloadJob?.isActive == true ||
+            _updateState.value is UpdateCheckResult.Updating
+        ) return
+
+        updateNotificationHelper.cancelAppUpdateNotification()
+        updateNotificationHelper.cancelYtDlpUpdateNotification()
+        val targetDir = java.io.File(context.cacheDir, "app_updates")
+
+        appUpdateDownloadJob = viewModelScope.launch {
+            inAppEngineUpdateActive = true
+            try {
+                val candidate = resolvePendingEngineUpdate()
+                if (candidate != null) {
+                    val engineStart = UpdateCheckResult.Updating(candidate.latestVersion, "Updating engine…")
+                    _updateState.value = engineStart
+                    updateCoordinator.updateEngineState(engineStart)
+                    val engineRes = ytDlpManager.installVerifiedUpdate(candidate) { stage ->
+                        val updating = UpdateCheckResult.Updating(candidate.latestVersion, stage)
+                        _updateState.value = updating
+                        updateCoordinator.updateEngineState(updating)
+                    }
+                    when (engineRes) {
+                        is UpdateCheckResult.Updated -> {
+                            preferencesDataStore.updateLastNotifiedYtDlpTag(null)
+                            updateCoordinator.setPendingEngineCandidate(null)
+                            _pendingUpdate.value = null
+                            val upToDate = UpdateCheckResult.UpToDate(engineRes.newVersion)
+                            _updateState.value = upToDate
+                            updateCoordinator.updateEngineState(upToDate)
+                            engineManager.refreshFromDisk()
+                        }
+                        is UpdateCheckResult.Failed -> {
+                            _updateState.value = engineRes
+                            updateCoordinator.updateEngineState(engineRes)
+                            val failed = AppUpdateInstallState.Failed(engineRes.error)
+                            _appUpdateInstallState.value = failed
+                            updateCoordinator.updateAppInstallState(failed)
+                            return@launch
+                        }
+                        is UpdateCheckResult.RestrictedByChannel,
+                        is UpdateCheckResult.UpToDate -> {
+                            _pendingUpdate.value = null
+                            updateCoordinator.setPendingEngineCandidate(null)
+                            _updateState.value = engineRes
+                            updateCoordinator.updateEngineState(engineRes)
+                        }
+                        else -> {
+                            val msg = "Engine update did not complete. Please retry."
+                            val engineFailed = UpdateCheckResult.Failed(msg)
+                            _updateState.value = engineFailed
+                            updateCoordinator.updateEngineState(engineFailed)
+                            val failed = AppUpdateInstallState.Failed(msg)
+                            _appUpdateInstallState.value = failed
+                            updateCoordinator.updateAppInstallState(failed)
+                            return@launch
+                        }
+                    }
+                }
+                inAppEngineUpdateActive = false
+
+                if (!release.apkDownloadUrl.isNullOrBlank()) {
+                    val dlStart = AppUpdateInstallState.Downloading(0, 0L, release.apkSizeBytes)
+                    _appUpdateInstallState.value = dlStart
+                    updateCoordinator.updateAppInstallState(dlStart)
+                    val finalState = gitHubAppUpdateManager.downloadAndVerifyApk(
+                        release = release,
+                        targetDir = targetDir,
+                        onState = { state ->
+                            _appUpdateInstallState.value = state
+                            updateCoordinator.updateAppInstallState(state)
+                        }
+                    )
+                    _appUpdateInstallState.value = finalState
+                    updateCoordinator.updateAppInstallState(finalState)
+                    if (finalState is AppUpdateInstallState.Verified) {
+                        _snackbarEvents.tryEmit("APK verified via SHA-256 — ready to install")
+                    } else if (finalState is AppUpdateInstallState.VerificationFailed) {
+                        _snackbarEvents.tryEmit("Update verification failed — file discarded")
+                    }
+                } else {
+                    RemoteUrlValidator.safeHttpsUrl(release.installActionUrl)?.let { safeUrl ->
+                        _openReleasePageEvent.tryEmit(safeUrl)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: "Update failed. Please retry."
+                if (_updateState.value is UpdateCheckResult.Updating) {
+                    val engineFailed = UpdateCheckResult.Failed(msg)
+                    _updateState.value = engineFailed
+                    updateCoordinator.updateEngineState(engineFailed)
+                }
+                val failed = AppUpdateInstallState.Failed(msg)
+                _appUpdateInstallState.value = failed
+                updateCoordinator.updateAppInstallState(failed)
+            } finally {
+                inAppEngineUpdateActive = false
+            }
+        }
+    }
+
     fun downloadAndVerifyAppUpdate(release: GitHubAppRelease) {
-        if (appUpdateDownloadJob?.isActive == true) return
+        if (updateCoordinator.isBackgroundRunning.value || appUpdateDownloadJob?.isActive == true) return
         updateNotificationHelper.cancelAppUpdateNotification()
         val targetDir = java.io.File(context.cacheDir, "app_updates")
-        _appUpdateInstallState.value = AppUpdateInstallState.Downloading(0, 0L, release.apkSizeBytes)
+        val dlStart = AppUpdateInstallState.Downloading(0, 0L, release.apkSizeBytes)
+        _appUpdateInstallState.value = dlStart
+        updateCoordinator.updateAppInstallState(dlStart)
         appUpdateDownloadJob = viewModelScope.launch {
-            val finalState = gitHubAppUpdateManager.downloadAndVerifyApk(
-                release = release,
-                targetDir = targetDir,
-                onState = { state -> _appUpdateInstallState.value = state }
-            )
-            _appUpdateInstallState.value = finalState
-            if (finalState is AppUpdateInstallState.Verified) {
-                _snackbarEvents.tryEmit("APK verified via SHA-256 — ready to install")
-            } else if (finalState is AppUpdateInstallState.VerificationFailed) {
-                _snackbarEvents.tryEmit("Update verification failed — file discarded")
+            try {
+                val finalState = gitHubAppUpdateManager.downloadAndVerifyApk(
+                    release = release,
+                    targetDir = targetDir,
+                    onState = { state ->
+                        _appUpdateInstallState.value = state
+                        updateCoordinator.updateAppInstallState(state)
+                    }
+                )
+                _appUpdateInstallState.value = finalState
+                updateCoordinator.updateAppInstallState(finalState)
+                if (finalState is AppUpdateInstallState.Verified) {
+                    _snackbarEvents.tryEmit("APK verified via SHA-256 — ready to install")
+                } else if (finalState is AppUpdateInstallState.VerificationFailed) {
+                    _snackbarEvents.tryEmit("Update verification failed — file discarded")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val failed = AppUpdateInstallState.Failed(e.message?.takeIf { it.isNotBlank() } ?: "Download failed. Please retry.")
+                _appUpdateInstallState.value = failed
+                updateCoordinator.updateAppInstallState(failed)
             }
         }
     }

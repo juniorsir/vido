@@ -467,5 +467,9 @@ data class AppPreferences(
     val lastAppUpdateCheckMs: Long = 0L,
     val lastYtDlpUpdateCheckMs: Long = 0L,
     val lastNotifiedAppTag: String? = null,
-    val lastNotifiedYtDlpTag: String? = null
+    val lastNotifiedYtDlpTag: String? = null,
+    val remoteConfigJson: String? = null,
+    val remoteConfigEtag: String? = null,
+    val lastRemoteConfigCheckMs: Long = 0L,
+    val dismissedAnnouncementId: String? = null
 )

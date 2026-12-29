@@ -15,7 +15,9 @@ import io.github.juniorsir.vido.core.model.GitHubAppRelease
 import io.github.juniorsir.vido.core.model.MediaKind
 import io.github.juniorsir.vido.core.model.SitePreset
 import io.github.juniorsir.vido.data.local.DownloadTaskEntity
-import io.github.juniorsir.vido.ui.components.AppUpdatePromptDialog
+import io.github.juniorsir.vido.core.model.AppReleaseState
+import io.github.juniorsir.vido.core.model.UpdateCheckResult
+import io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog
 import io.github.juniorsir.vido.ui.screens.HistoryScreen
 import io.github.juniorsir.vido.ui.screens.SettingsScreen
 import io.github.juniorsir.vido.ui.theme.VidoTheme
@@ -76,16 +78,18 @@ class NewFeaturesUiTest {
 
         composeTestRule.setContent {
             VidoTheme {
-                AppUpdatePromptDialog(
-                    currentVersion = "1.0.0",
-                    release = release,
-                    installState = AppUpdateInstallState.Verified(
+                UnifiedUpdateDialog(
+                    appUpdate = AppReleaseState.UpdateAvailable(currentVersion = "1.0.0", release = release),
+                    appInstallState = AppUpdateInstallState.Verified(
                         apkFilePath = "/tmp/vido-2.0.0.apk",
                         sha256Hex = "a".repeat(64),
                         verifiedSource = "SHA256SUMS.txt"
                     ),
-                    onUpdateNow = {},
-                    onInstallVerifiedApk = { installedPath = it }
+                    engineCandidate = null,
+                    engineUpdateState = UpdateCheckResult.Idle,
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = { installedPath = it },
+                    onUpdateEngine = {}
                 )
             }
         }
@@ -115,17 +119,19 @@ class NewFeaturesUiTest {
 
         composeTestRule.setContent {
             VidoTheme {
-                AppUpdatePromptDialog(
-                    currentVersion = "1.1.1",
-                    release = release,
-                    installState = AppUpdateInstallState.Verified(
+                UnifiedUpdateDialog(
+                    appUpdate = AppReleaseState.UpdateAvailable(currentVersion = "1.1.1", release = release),
+                    appInstallState = AppUpdateInstallState.Verified(
                         apkFilePath = "/tmp/vido-2.0.0.apk",
                         sha256Hex = "a".repeat(64),
                         verifiedSource = "SHA256SUMS.txt"
                     ),
+                    engineCandidate = null,
+                    engineUpdateState = UpdateCheckResult.Idle,
                     canInstallUnknownApps = false,
-                    onUpdateNow = {},
-                    onInstallVerifiedApk = { actionTapped = true }
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = { actionTapped = true },
+                    onUpdateEngine = {}
                 )
             }
         }
@@ -134,6 +140,57 @@ class NewFeaturesUiTest {
         composeTestRule.onNodeWithTag("app_update_unknown_apps_hint").assertIsDisplayed()
         composeTestRule.onNodeWithText("Allow Install Permission").assertIsDisplayed().performClick()
         assertEquals(true, actionTapped)
+    }
+
+    @Test
+    fun `app update prompt shows install error card and Open Release Page button`() {
+        val release = GitHubAppRelease(
+            repoSlug = "juniorsir/vido",
+            tagName = "v2.0.0",
+            releaseTitle = "Vido 2.0",
+            releaseNotes = "Notes",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v2.0.0",
+            apkAssetName = "vido-2.0.0.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v2.0.0/vido-2.0.0.apk",
+            apkSizeBytes = 1024L,
+            publishedAt = null,
+            expectedSha256 = "a".repeat(64)
+        )
+        var openedReleasePage = false
+        var continuedAnyway = false
+        var installClicked = false
+
+        composeTestRule.setContent {
+            VidoTheme {
+                UnifiedUpdateDialog(
+                    appUpdate = AppReleaseState.UpdateAvailable(currentVersion = "1.1.1", release = release),
+                    appInstallState = AppUpdateInstallState.Verified(
+                        apkFilePath = "/tmp/vido-2.0.0.apk",
+                        sha256Hex = "a".repeat(64),
+                        verifiedSource = "SHA256SUMS.txt"
+                    ),
+                    engineCandidate = null,
+                    engineUpdateState = UpdateCheckResult.Idle,
+                    appInstallError = "Signing key does not match the installed version of Vido.",
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = { installClicked = true },
+                    onOpenReleasePage = { openedReleasePage = true },
+                    onContinueAnyway = { continuedAnyway = true },
+                    onUpdateEngine = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("app_update_install_error_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_update_verified_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_update_unknown_apps_hint").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Signing key does not match the installed version of Vido.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Open Release Page").assertIsDisplayed().performClick()
+        assertEquals(true, openedReleasePage)
+        assertEquals(false, installClicked)
+        composeTestRule.onNodeWithTag("app_update_continue_anyway_button").assertIsDisplayed().performClick()
+        assertEquals(true, continuedAnyway)
     }
 
     @Test
@@ -154,11 +211,14 @@ class NewFeaturesUiTest {
 
         composeTestRule.setContent {
             VidoTheme {
-                AppUpdatePromptDialog(
-                    currentVersion = "1.1.1",
-                    release = release,
-                    installState = AppUpdateInstallState.Failed("Connection lost"),
-                    onUpdateNow = { retried = true }
+                UnifiedUpdateDialog(
+                    appUpdate = AppReleaseState.UpdateAvailable(currentVersion = "1.1.1", release = release),
+                    appInstallState = AppUpdateInstallState.Failed("Connection lost"),
+                    engineCandidate = null,
+                    engineUpdateState = UpdateCheckResult.Idle,
+                    onUpdateApp = { retried = true },
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = {}
                 )
             }
         }
@@ -166,6 +226,7 @@ class NewFeaturesUiTest {
 
         composeTestRule.onNodeWithTag("app_update_skip_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("app_update_not_now_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_update_continue_anyway_button").assertDoesNotExist()
         composeTestRule.onNodeWithText("Retry").assertIsDisplayed().performClick()
         assertEquals(true, retried)
     }

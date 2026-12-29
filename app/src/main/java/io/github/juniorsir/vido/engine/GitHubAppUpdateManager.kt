@@ -359,20 +359,31 @@ class GitHubAppUpdateManager @Inject constructor(
             val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
             val targetName = apkAssetName?.trim()?.lowercase(Locale.ROOT)
 
-            // 1. Exact filename match in sha256sum format: "<hash>  <filename>" or "<hash> *<filename>"
+            // 1. Exact filename match in sha256sum format: "<hash>  <filename>", "<hash> *<filename>", or "<hash>\t<filename>"
             if (!targetName.isNullOrEmpty()) {
                 for (line in lines) {
-                    val lower = line.lowercase(Locale.ROOT)
-                    val hash = sha256TokenRegex.find(line)?.groupValues?.getOrNull(1) ?: continue
-                    if (lower.contains(targetName)) {
+                    val hashMatch = sha256TokenRegex.find(line) ?: continue
+                    val hash = hashMatch.groupValues.getOrNull(1) ?: continue
+                    val remainder = line.substring(hashMatch.range.last + 1)
+                        .trim()
+                        .removePrefix("*")
+                        .trim()
+                        .removePrefix("./")
+                        .substringAfterLast('/')
+                        .lowercase(Locale.ROOT)
+                    if (remainder == targetName) {
                         return hash.lowercase(Locale.ROOT)
                     }
                 }
             }
 
-            // 2. Single bare hash line (e.g., sidecar file "vido.apk.sha256")
+            // 2. Single bare hash line (e.g., sidecar file "vido.apk.sha256"), or single hash when no target filename is specified
             if (lines.size == 1) {
-                normalizeSha256Hex(lines.first().substringBefore(' ').substringBefore('\t'))?.let { return it }
+                val singleLine = lines.first()
+                normalizeSha256Hex(singleLine)?.let { return it }
+                if (targetName.isNullOrEmpty()) {
+                    normalizeSha256Hex(singleLine.substringBefore(' ').substringBefore('\t'))?.let { return it }
+                }
             }
 
             // 3. Explicit "SHA-256: <hash>" / "SHA256 <hash>" label in release notes (only when single match)

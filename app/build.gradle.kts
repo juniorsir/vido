@@ -14,8 +14,8 @@ android {
     applicationId = "io.github.juniorsir.vido"
     minSdk = 26
     targetSdk = 37
-    versionCode = 5
-    versionName = "1.3.0"
+    versionCode = 6
+    versionName = "1.4.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -24,6 +24,7 @@ android {
     buildConfigField("boolean", "ALLOW_RUNTIME_YTDLP_UPDATE", "true")
     buildConfigField("String", "YOUTUBEDL_ANDROID_VERSION", "\"0.18.1\"")
     buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"juniorsir/vido\"")
+    buildConfigField("String", "REMOTE_CONFIG_URL", "\"https://vido-api.onrender.com/api/v1/config\"")
 
     // 64-bit ARM phones + x86_64 emulators (drops legacy 32-bit ABIs to slash ~95 MB of APK/extracted bloat)
     ndk {
@@ -32,21 +33,18 @@ android {
   }
 
   signingConfigs {
-    val keystorePath = System.getenv("KEYSTORE_PATH")
-    val storePasswordEnv = System.getenv("STORE_PASSWORD")
-    val keyPasswordEnv = System.getenv("KEY_PASSWORD")
-    val keyAliasEnv = System.getenv("KEY_ALIAS") ?: "upload"
-    if (!keystorePath.isNullOrBlank() &&
-      file(keystorePath).exists() &&
-      !storePasswordEnv.isNullOrBlank() &&
-      !keyPasswordEnv.isNullOrBlank()
-    ) {
-      create("release") {
-        storeFile = file(keystorePath)
-        storePassword = storePasswordEnv
-        keyAlias = keyAliasEnv
-        keyPassword = keyPasswordEnv
-      }
+    create("release") {
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      storeFile = file(keystorePath)
+      storePassword = System.getenv("STORE_PASSWORD")
+      keyAlias = "upload"
+      keyPassword = System.getenv("KEY_PASSWORD")
+    }
+    create("debugConfig") {
+      storeFile = file("${rootDir}/debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
     }
   }
 
@@ -56,10 +54,10 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+      signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Uses Android Gradle Plugin default debug keystore automatically
+      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
 

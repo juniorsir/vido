@@ -29,13 +29,26 @@ jobs:
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Check debug.keystore availability
+        id: dbg
+        run: |
+          if [ -f "debug.keystore" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "debug.keystore not present; skipping assembleDebug (unit tests already verified)."
+          fi
+
       - name: Assemble Debug APK
+        if: steps.dbg.outputs.exists == 'true'
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Inspect native ELF alignment
+        if: steps.dbg.outputs.exists == 'true'
         run: ./scripts/inspect_native_alignment.sh app/build/outputs/apk/debug/app-debug.apk || true
 
       - name: Upload Debug APK
+        if: steps.dbg.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: vido-debug-apk

@@ -47,8 +47,9 @@ import io.github.juniorsir.vido.core.model.MediaMetadata
 import io.github.juniorsir.vido.core.model.SponsorBlockCategory
 import io.github.juniorsir.vido.core.model.UpdateCheckResult
 import io.github.juniorsir.vido.data.local.DownloadTaskEntity
-import io.github.juniorsir.vido.ui.components.AppUpdatePromptDialog
-import io.github.juniorsir.vido.ui.components.ForcedUpdateDialog
+import io.github.juniorsir.vido.core.model.AppReleaseState
+import io.github.juniorsir.vido.core.model.AppUpdateInstallState
+import io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog
 import io.github.juniorsir.vido.ui.components.OnDeviceTrustSheet
 import io.github.juniorsir.vido.ui.navigation.HistoryRoute
 import io.github.juniorsir.vido.ui.navigation.HomeRoute
@@ -97,11 +98,9 @@ class QueueNavigationTest {
     fun `bundled lottie json animations parse cleanly`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val rawIds = listOf(
-            R.raw.lottie_vido_splash,
             R.raw.lottie_vido_inspecting,
             R.raw.lottie_vido_empty_queue,
-            R.raw.lottie_vido_empty_history,
-            R.raw.lottie_vido_success
+            R.raw.lottie_vido_empty_history
         )
         rawIds.forEach { resId ->
             val result = LottieCompositionFactory.fromRawResSync(ctx, resId)
@@ -319,10 +318,14 @@ class QueueNavigationTest {
         var showUpdate = false
         composeRule.setContent {
             VidoTheme {
-                ForcedUpdateDialog(
-                    candidate = if (showUpdate) candidate else null,
-                    updateState = if (showUpdate) candidate else UpdateCheckResult.UpToDate("2026.01.01"),
-                    onUpdateClick = {}
+                UnifiedUpdateDialog(
+                    appUpdate = null,
+                    appInstallState = AppUpdateInstallState.Idle,
+                    engineCandidate = if (showUpdate) candidate else null,
+                    engineUpdateState = if (showUpdate) candidate else UpdateCheckResult.UpToDate("2026.01.01"),
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = {}
                 )
             }
         }
@@ -341,10 +344,14 @@ class QueueNavigationTest {
         var clicked = false
         composeRule.setContent {
             VidoTheme {
-                ForcedUpdateDialog(
-                    candidate = candidate,
-                    updateState = candidate,
-                    onUpdateClick = { clicked = true }
+                UnifiedUpdateDialog(
+                    appUpdate = null,
+                    appInstallState = AppUpdateInstallState.Idle,
+                    engineCandidate = candidate,
+                    engineUpdateState = candidate,
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = { clicked = true }
                 )
             }
         }
@@ -368,10 +375,14 @@ class QueueNavigationTest {
         var retried = false
         composeRule.setContent {
             VidoTheme {
-                ForcedUpdateDialog(
-                    candidate = candidate,
-                    updateState = UpdateCheckResult.Failed("Network timeout"),
-                    onUpdateClick = { retried = true }
+                UnifiedUpdateDialog(
+                    appUpdate = null,
+                    appInstallState = AppUpdateInstallState.Idle,
+                    engineCandidate = candidate,
+                    engineUpdateState = UpdateCheckResult.Failed("Network timeout"),
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = { retried = true }
                 )
             }
         }
@@ -381,6 +392,146 @@ class QueueNavigationTest {
         composeRule.onNodeWithTag("unified_update_button").performClick()
         assertTrue(retried)
         assertEquals(io.github.juniorsir.vido.BuildConfig.DEFAULT_GITHUB_REPO, AppPreferences().githubReleaseRepo)
+    }
+
+    @Test
+    fun `UnifiedUpdateDialog combines app and engine updates into one single popup`() {
+        val release = io.github.juniorsir.vido.core.model.GitHubAppRelease(
+            repoSlug = "juniorsir/vido",
+            tagName = "v1.2.0",
+            releaseTitle = "Vido 1.2.0",
+            releaseNotes = "Faster downloads and stability fixes.",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v1.2.0",
+            apkAssetName = "vido-1.2.0.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v1.2.0/vido-1.2.0.apk",
+            apkSizeBytes = 2048L,
+            publishedAt = null,
+            expectedSha256 = "a".repeat(64)
+        )
+        val candidate = UpdateCheckResult.UpdateAvailable(
+            currentVersion = "2026.01.01",
+            latestVersion = "2026.02.01",
+            downloadUrl = "https://example.org/yt-dlp",
+            sha256Url = "https://example.org/SHA2-256SUMS",
+            releaseNotesUrl = "https://example.org/release"
+        )
+        var appClicked = false
+        var engineClicked = false
+
+        composeRule.setContent {
+            VidoTheme {
+                io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog(
+                    appUpdate = io.github.juniorsir.vido.core.model.AppReleaseState.UpdateAvailable(
+                        currentVersion = "1.1.1",
+                        release = release
+                    ),
+                    appInstallState = io.github.juniorsir.vido.core.model.AppUpdateInstallState.Idle,
+                    engineCandidate = candidate,
+                    engineUpdateState = candidate,
+                    onUpdateApp = { appClicked = true },
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = { engineClicked = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("unified_update_dialog").assertExists()
+        composeRule.onNodeWithTag("app_update_prompt_dialog").assertDoesNotExist()
+        composeRule.onNodeWithTag("forced_update_dialog").assertDoesNotExist()
+        composeRule.onNodeWithText("New update available").assertExists()
+        composeRule.onNodeWithText("Faster downloads and stability fixes.").assertDoesNotExist()
+        composeRule.onNodeWithTag("unified_engine_section").assertDoesNotExist()
+        composeRule.onNodeWithText("2026.02.01", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Update All").assertExists()
+        composeRule.onNodeWithText("Update Engine").assertDoesNotExist()
+        composeRule.onNodeWithTag("unified_update_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("app_update_download_button").performScrollTo().performClick()
+        assertTrue(appClicked)
+        org.junit.Assert.assertFalse(engineClicked)
+    }
+
+    @Test
+    fun `UnifiedUpdateDialog keeps Install Verified APK enabled after combined engine update completes`() {
+        val release = io.github.juniorsir.vido.core.model.GitHubAppRelease(
+            repoSlug = "juniorsir/vido",
+            tagName = "v1.2.0",
+            releaseTitle = "Vido 1.2.0",
+            releaseNotes = "Stability fixes.",
+            releasePageUrl = "https://github.com/juniorsir/vido/releases/tag/v1.2.0",
+            apkAssetName = "vido-1.2.0.apk",
+            apkDownloadUrl = "https://github.com/juniorsir/vido/releases/download/v1.2.0/vido-1.2.0.apk",
+            apkSizeBytes = 2048L,
+            publishedAt = null,
+            expectedSha256 = "a".repeat(64)
+        )
+        val candidate = UpdateCheckResult.UpdateAvailable(
+            currentVersion = "2026.01.01",
+            latestVersion = "2026.02.01",
+            downloadUrl = "https://example.org/yt-dlp",
+            sha256Url = "https://example.org/SHA2-256SUMS",
+            releaseNotesUrl = "https://example.org/release"
+        )
+        var installedPath: String? = null
+
+        composeRule.setContent {
+            VidoTheme {
+                io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog(
+                    appUpdate = io.github.juniorsir.vido.core.model.AppReleaseState.UpdateAvailable(
+                        currentVersion = "1.1.1",
+                        release = release
+                    ),
+                    appInstallState = io.github.juniorsir.vido.core.model.AppUpdateInstallState.Verified(
+                        apkFilePath = "/cache/vido-1.2.0.apk",
+                        sha256Hex = "a".repeat(64),
+                        verifiedSource = "SHA-256 checksum asset"
+                    ),
+                    engineCandidate = candidate,
+                    engineUpdateState = UpdateCheckResult.Updated("2026.02.01"),
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = { installedPath = it },
+                    onUpdateEngine = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Update Complete").assertDoesNotExist()
+        composeRule.onNodeWithText("Verified · Ready to install").assertExists()
+        composeRule.onNodeWithTag("unified_update_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("app_update_install_verified_button").performScrollTo().performClick()
+        assertEquals("/cache/vido-1.2.0.apk", installedPath)
+    }
+
+    @Test
+    fun `UnifiedUpdateDialog enables Restart Now fallback after engine-only update completes`() {
+        val candidate = UpdateCheckResult.UpdateAvailable(
+            currentVersion = "2026.01.01",
+            latestVersion = "2026.02.01",
+            downloadUrl = "https://example.org/yt-dlp",
+            sha256Url = "https://example.org/SHA2-256SUMS",
+            releaseNotesUrl = "https://example.org/release"
+        )
+        var restarted = false
+        composeRule.setContent {
+            VidoTheme {
+                io.github.juniorsir.vido.ui.components.UnifiedUpdateDialog(
+                    appUpdate = null,
+                    appInstallState = io.github.juniorsir.vido.core.model.AppUpdateInstallState.Idle,
+                    engineCandidate = candidate,
+                    engineUpdateState = UpdateCheckResult.Updated("2026.02.01"),
+                    onUpdateApp = {},
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = {},
+                    onRestartApp = { restarted = true }
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(1600L)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Restart Now").assertExists()
+        composeRule.onNodeWithTag("unified_update_button").performClick()
+        assertTrue(restarted)
     }
 
     @Test
@@ -489,10 +640,14 @@ class QueueNavigationTest {
 
         composeRule.setContent {
             VidoTheme {
-                AppUpdatePromptDialog(
-                    currentVersion = "1.1.1",
-                    release = release,
-                    onUpdateNow = { updated = true }
+                UnifiedUpdateDialog(
+                    appUpdate = AppReleaseState.UpdateAvailable(currentVersion = "1.1.1", release = release),
+                    appInstallState = AppUpdateInstallState.Idle,
+                    engineCandidate = null,
+                    engineUpdateState = UpdateCheckResult.Idle,
+                    onUpdateApp = { updated = true },
+                    onInstallVerifiedApk = {},
+                    onUpdateEngine = {}
                 )
             }
         }

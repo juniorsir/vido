@@ -17,6 +17,7 @@ import io.github.juniorsir.vido.engine.YtDlpManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -39,7 +40,11 @@ data class QueueNotificationSummary(
     val stageLabel: String = "",
     val progressPercent: Int = 0,
     val primaryTaskId: String? = null,
-    val queuedCount: Int = 0
+    val queuedCount: Int = 0,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long? = null
 )
 
 @Singleton
@@ -50,7 +55,8 @@ class DownloadManager @Inject constructor(
     private val ytDlpManager: YtDlpManager,
     private val storagePublisher: MediaStoragePublisher,
     private val diagnostics: EngineDiagnosticsManager,
-    private val engineManager: EngineManager
+    private val engineManager: EngineManager,
+    private val resultNotificationHelper: DownloadResultNotificationHelper
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduleMutex = Mutex()
@@ -127,6 +133,7 @@ class DownloadManager @Inject constructor(
         pauseRequested.remove(taskId)
         cancelRequested.remove(taskId)
         scope.launch {
+            resultNotificationHelper.cancelTaskNotification(taskId)
             val existing = repository.getById(taskId)
             repository.updateStatus(taskId, DownloadStatus.QUEUED, null)
             if (existing != null) {
@@ -157,7 +164,7 @@ class DownloadManager @Inject constructor(
                 toStart.forEach { task ->
                     pauseRequested.remove(task.id)
                     cancelRequested.remove(task.id)
-                    val job = scope.launch {
+                    val job = scope.launch(start = CoroutineStart.LAZY) {
                         runSingleTask(task)
                     }
                     activeJobs[task.id] = job
@@ -165,6 +172,7 @@ class DownloadManager @Inject constructor(
                         activeJobs.remove(task.id)
                         dispatchPending()
                     }
+                    job.start()
                 }
                 refreshSummaryLocked(remainingQueuedCount)
                 if (shouldAutoFreeFfmpeg(activeJobs.size, remainingQueuedCount, prefs.autoFreeFfmpeg)) {
@@ -186,14 +194,33 @@ class DownloadManager @Inject constructor(
     }
 
     private suspend fun runSingleTask(task: DownloadTaskEntity) {
-        val prefs = preferencesDataStore.preferencesFlow.first()
         val taskFinished = AtomicBoolean(false)
+        try {
+            runSingleTaskInternal(task, taskFinished)
+        } catch (ce: CancellationException) {
+            taskFinished.set(true)
+            throw ce
+        } catch (e: Exception) {
+            taskFinished.set(true)
+            val reason = e.message?.takeIf { it.isNotBlank() } ?: "Unexpected download error."
+            diagnostics.log("Queue", "ERROR", "Task ${task.id} crashed unexpectedly: $reason")
+            runCatching {
+                repository.updateStatus(task.id, DownloadStatus.FAILED, reason)
+                resultNotificationHelper.notifyDownloadFailed(task, reason)
+            }
+        }
+    }
+
+    private suspend fun runSingleTaskInternal(task: DownloadTaskEntity, taskFinished: AtomicBoolean) {
+        val prefs = preferencesDataStore.preferencesFlow.first()
 
         // Guard against critically low disk space (< 50 MB)
         val freeBytes = storagePublisher.getAvailableBytes()
         if (freeBytes < 50L * 1024L * 1024L) {
             taskFinished.set(true)
-            repository.updateStatus(task.id, DownloadStatus.FAILED, "Insufficient storage space (< 50 MB free).")
+            val reason = "Insufficient storage space (< 50 MB free)."
+            repository.updateStatus(task.id, DownloadStatus.FAILED, reason)
+            resultNotificationHelper.notifyDownloadFailed(task, reason)
             return
         }
 
@@ -258,9 +285,18 @@ class DownloadManager @Inject constructor(
                             val label = when (stage) {
                                 DownloadStatus.MERGING -> "Merging streams"
                                 DownloadStatus.CONVERTING -> "Converting media"
-                                else -> "Downloading ${progress.percentage.toInt()}%"
+                                else -> "Downloading"
                             }
-                            updateSummaryForTask(task.title, label, progress.percentage.toInt(), task.id)
+                            updateSummaryForTask(
+                                title = task.title,
+                                stage = label,
+                                pct = progress.percentage.toInt(),
+                                taskId = task.id,
+                                speedBytesPerSec = progress.speedBytesPerSec,
+                                etaSeconds = progress.etaSeconds,
+                                downloadedBytes = progress.downloadedBytes,
+                                totalBytes = progress.totalBytes
+                            )
                         }
                     }
                 }
@@ -329,9 +365,12 @@ class DownloadManager @Inject constructor(
                         repository.update(completed)
                         storagePublisher.cleanupTaskWorkspace(task.id)
                         diagnostics.log("Queue", "INFO", "Published ${published.displayPath}")
+                        resultNotificationHelper.notifyDownloadCompleted(completed)
                     },
                     onFailure = { err ->
-                        repository.updateStatus(task.id, DownloadStatus.FAILED, "Storage publish failed: ${err.message}")
+                        val reason = "Storage publish failed: ${err.message}"
+                        repository.updateStatus(task.id, DownloadStatus.FAILED, reason)
+                        resultNotificationHelper.notifyDownloadFailed(task, reason)
                     }
                 )
                 return
@@ -346,6 +385,7 @@ class DownloadManager @Inject constructor(
             if (err is YouTubeBotCheckException || YtDlpManager.isYouTubeBotCheckError(lastError)) {
                 taskFinished.set(true)
                 repository.updateStatus(task.id, DownloadStatus.FAILED, lastError)
+                resultNotificationHelper.notifyDownloadFailed(task, lastError)
                 return
             }
             attempt++
@@ -358,7 +398,9 @@ class DownloadManager @Inject constructor(
         }
 
         taskFinished.set(true)
-        repository.updateStatus(task.id, DownloadStatus.FAILED, lastError ?: "Download failed")
+        val finalError = lastError ?: "Download failed"
+        repository.updateStatus(task.id, DownloadStatus.FAILED, finalError)
+        resultNotificationHelper.notifyDownloadFailed(task, finalError)
     }
 
     private fun updateSummaryForTask(
@@ -366,7 +408,11 @@ class DownloadManager @Inject constructor(
         stage: String,
         pct: Int,
         taskId: String,
-        queuedCount: Int = _summary.value.queuedCount
+        queuedCount: Int = _summary.value.queuedCount,
+        speedBytesPerSec: Long = 0L,
+        etaSeconds: Long? = null,
+        downloadedBytes: Long = 0L,
+        totalBytes: Long? = null
     ) {
         _summary.value = QueueNotificationSummary(
             activeCount = activeJobs.size.coerceAtLeast(1),
@@ -374,7 +420,11 @@ class DownloadManager @Inject constructor(
             stageLabel = stage,
             progressPercent = pct.coerceIn(0, 100),
             primaryTaskId = taskId,
-            queuedCount = queuedCount.coerceAtLeast(0)
+            queuedCount = queuedCount.coerceAtLeast(0),
+            speedBytesPerSec = speedBytesPerSec,
+            etaSeconds = etaSeconds,
+            downloadedBytes = downloadedBytes,
+            totalBytes = totalBytes
         )
     }
 

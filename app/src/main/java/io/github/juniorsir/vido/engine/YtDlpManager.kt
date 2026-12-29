@@ -134,13 +134,7 @@ class YtDlpManager @Inject constructor(
                     return cached.version
                 }
             }
-            val parsed = runCatching {
-                ZipFile(diskZip).use { zip ->
-                    val entry = zip.getEntry("yt_dlp/version.py") ?: return@use null
-                    val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
-                    parseYtDlpVersion(text)
-                }
-            }.getOrNull()
+            val parsed = readVersionFromArchive(diskZip)
             cachedDiskVersion = CachedDiskVersion(len, mtime, parsed)
             if (parsed != null) return parsed
         } else {
@@ -617,6 +611,30 @@ class YtDlpManager @Inject constructor(
         }
     }
 
+    internal fun evaluateRemoteUpdate(
+        remote: io.github.juniorsir.vido.core.model.RemoteYtDlpConfig,
+        knownBinaryVersion: String? = null
+    ): UpdateCheckResult {
+        val liveVersion = knownBinaryVersion?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+        val ytdlpPrefs = context.getSharedPreferences(YOUTUBEDL_PREFS_NAME, Context.MODE_PRIVATE)
+        val updaterPrefs = context.getSharedPreferences(UPDATER_PREFS_NAME, Context.MODE_PRIVATE)
+        val storedDlpVersion = ytdlpPrefs.getString(KEY_DLP_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val lastInstalledTag = updaterPrefs.getString(KEY_LAST_INSTALLED_TAG, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val lastInstalledBinVer = updaterPrefs.getString(KEY_LAST_INSTALLED_BIN_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val lastInstalledFileSize = updaterPrefs.getLong(KEY_LAST_INSTALLED_FILE_SIZE, -1L)
+        val installedArchiveMatches = lastInstalledFileSize > 0L &&
+            ytDlpArchiveFile.isFile &&
+            ytDlpArchiveFile.length() == lastInstalledFileSize
+        val currentVersion = liveVersion ?: storedDlpVersion ?: "unknown"
+        return RemoteConfigManager.evaluateYtDlpUpdate(
+            remote = remote,
+            currentVersion = currentVersion,
+            lastInstalledTag = lastInstalledTag,
+            lastInstalledBinVersion = lastInstalledBinVer,
+            installedArchiveMatches = installedArchiveMatches
+        )
+    }
+
     suspend fun checkForUpdates(knownBinaryVersion: String? = null): UpdateCheckResult = withContext(Dispatchers.IO) {
         if (!BuildConfig.ALLOW_RUNTIME_YTDLP_UPDATE) {
             return@withContext UpdateCheckResult.RestrictedByChannel(
@@ -636,9 +654,15 @@ class YtDlpManager @Inject constructor(
         val storedDlpVersion = ytdlpPrefs.getString(KEY_DLP_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() }
         val lastInstalledTag = updaterPrefs.getString(KEY_LAST_INSTALLED_TAG, null)?.trim()?.takeIf { it.isNotEmpty() }
         val lastInstalledBinVer = updaterPrefs.getString(KEY_LAST_INSTALLED_BIN_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val lastInstalledFileSize = updaterPrefs.getLong(KEY_LAST_INSTALLED_FILE_SIZE, -1L)
+        val installedArchiveMatches = lastInstalledFileSize > 0L &&
+            ytDlpArchiveFile.isFile &&
+            ytDlpArchiveFile.length() == lastInstalledFileSize
 
         val currentVersion = liveVersion ?: storedDlpVersion ?: "unknown"
-        if (liveVersion != null && storedDlpVersion != liveVersion && lastInstalledBinVer != liveVersion) {
+        if (liveVersion != null && storedDlpVersion != liveVersion &&
+            (lastInstalledBinVer == null || !versionsEqual(lastInstalledBinVer, liveVersion))
+        ) {
             ytdlpPrefs.edit()
                 .putString(KEY_DLP_VERSION, liveVersion)
                 .putString(KEY_DLP_VERSION_NAME, liveVersion)
@@ -669,23 +693,27 @@ class YtDlpManager @Inject constructor(
                 val shaAsset = assets.mapNotNull { it as? JsonObject }
                     .firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == "SHA2-256SUMS" }
 
-                val alreadyInstalledExactRelease = lastInstalledTag != null &&
-                    normalizeVersion(lastInstalledTag) == normalizeVersion(tag) &&
-                    (liveVersion == null || lastInstalledBinVer == null ||
-                        normalizeVersion(lastInstalledBinVer) == normalizeVersion(liveVersion))
+                val tagMatches = lastInstalledTag != null && versionsEqual(lastInstalledTag, tag)
+                val binMatches = liveVersion == null || lastInstalledBinVer == null ||
+                    versionsEqual(lastInstalledBinVer, liveVersion)
+                val alreadyInstalledExactRelease = tagMatches && (installedArchiveMatches || binMatches)
 
                 val needsUpdate = !alreadyInstalledExactRelease && isVersionNewer(tag, currentVersion)
 
+                val assetDownloadUrl = zipImportAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.trim()
+                val shaDownloadUrl = shaAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+
                 if (!needsUpdate) {
                     UpdateCheckResult.UpToDate(currentVersion)
-                } else if (zipImportAsset == null) {
+                } else if (zipImportAsset == null || assetDownloadUrl.isNullOrBlank() || !assetDownloadUrl.startsWith("https://", ignoreCase = true)) {
                     UpdateCheckResult.Failed("Official zipimport 'yt-dlp' asset not found in release $tag")
                 } else {
                     UpdateCheckResult.UpdateAvailable(
                         currentVersion = currentVersion,
                         latestVersion = tag,
-                        downloadUrl = zipImportAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        sha256Url = shaAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
+                        downloadUrl = assetDownloadUrl,
+                        sha256Url = shaDownloadUrl,
                         releaseNotesUrl = releaseUrl
                     )
                 }
@@ -717,21 +745,30 @@ class YtDlpManager @Inject constructor(
         return@withContext try {
             if (!targetDir.exists()) targetDir.mkdirs()
 
-            onStage("Fetching official SHA2-256SUMS")
-            val expectedSha = candidate.sha256Url?.let { url ->
-                okHttpClient.newCall(
-                    Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "Vido-Android/${BuildConfig.VERSION_NAME}")
-                        .build()
-                ).execute().use { resp ->
-                    if (!resp.isSuccessful) null
-                    else resp.body?.string()?.lineSequence()
-                        ?.firstOrNull { it.trim().endsWith(" yt-dlp") || it.trim().endsWith("  yt-dlp") }
-                        ?.trim()
-                        ?.substringBefore(" ")
-                }
+            if (!candidate.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                return@withContext UpdateCheckResult.Failed("Refusing insecure engine update URL.")
             }
+
+            onStage("Fetching official SHA2-256SUMS")
+            val expectedSha = candidate.sha256Url
+                ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                ?.let { url ->
+                    okHttpClient.newCall(
+                        Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Vido-Android/${BuildConfig.VERSION_NAME}")
+                            .build()
+                    ).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            null
+                        } else {
+                            GitHubAppUpdateManager.extractSha256FromChecksumText(
+                                text = resp.body?.string().orEmpty(),
+                                apkAssetName = "yt-dlp"
+                            )
+                        }
+                    }
+                }
 
             if (expectedSha.isNullOrBlank()) {
                 return@withContext UpdateCheckResult.Failed("Refusing unverified update: SHA-256 checksum unavailable.")
@@ -772,20 +809,31 @@ class YtDlpManager @Inject constructor(
 
             onStage("Running compatibility check")
             val check = YoutubeDL.getInstance().execute(YoutubeDLRequest(emptyList()).apply { addOption("--version") })
-            val newVer = check.out.trim()
-            if (check.exitCode != 0 || newVer.isBlank()) {
+            val cliVer = extractCliVersion(check.out)
+            if (check.exitCode != 0 || cliVer.isNullOrBlank()) {
                 // Roll back atomically
                 if (backupFile.exists()) {
                     backupFile.copyTo(liveFile, overwrite = true)
                 }
+                cachedDiskVersion = null
                 return@withContext UpdateCheckResult.Failed("New yt-dlp failed compatibility check. Rolled back to previous version.")
             }
 
             backupFile.delete()
+            cachedDiskVersion = null
+            clearMetadataCache()
+
+            // Prefer the exact version inside the installed zipimport archive so disk inspection
+            // and persisted updater metadata always agree across restarts.
+            val newVer = readVersionFromArchive(liveFile) ?: cliVer
 
             // Synchronously commit version metadata before the app restarts via exit(0)
             // so youtubedl-android and Vido agree on the installed version immediately.
-            persistInstalledVersion(installedTag = candidate.latestVersion.trim(), binaryVersion = newVer)
+            persistInstalledVersion(
+                installedTag = candidate.latestVersion.trim(),
+                binaryVersion = newVer,
+                installedFileSize = liveFile.length()
+            )
 
             diagnostics.log("Updater", "INFO", "Updated yt-dlp to $newVer (tag=${candidate.latestVersion}, SHA-256 verified)")
             UpdateCheckResult.Updated(newVer)
@@ -794,24 +842,46 @@ class YtDlpManager @Inject constructor(
                 runCatching { backupFile.copyTo(liveFile, overwrite = true) }
             }
             stagedFile.delete()
+            cachedDiskVersion = null
             diagnostics.log("Updater", "ERROR", "Update rolled back: ${e.message}")
             UpdateCheckResult.Failed(e.message ?: "Update failed; previous version restored.")
         }
     }
 
-    private fun persistInstalledVersion(installedTag: String, binaryVersion: String) {
-        context.getSharedPreferences(YOUTUBEDL_PREFS_NAME, Context.MODE_PRIVATE)
+    internal fun persistInstalledVersion(
+        installedTag: String,
+        binaryVersion: String,
+        installedFileSize: Long = ytDlpArchiveFile.takeIf { it.isFile }?.length() ?: -1L
+    ) {
+        val cleanTag = installedTag.trim()
+        val cleanBinVer = binaryVersion.trim()
+        val ytdlpCommitted = context.getSharedPreferences(YOUTUBEDL_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_DLP_VERSION, installedTag)
-            .putString(KEY_DLP_VERSION_NAME, binaryVersion)
+            .putString(KEY_DLP_VERSION, cleanTag)
+            .putString(KEY_DLP_VERSION_NAME, cleanBinVer)
             .commit()
 
-        context.getSharedPreferences(UPDATER_PREFS_NAME, Context.MODE_PRIVATE)
+        val updaterCommitted = context.getSharedPreferences(UPDATER_PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_LAST_INSTALLED_TAG, installedTag)
-            .putString(KEY_LAST_INSTALLED_BIN_VERSION, binaryVersion)
+            .putString(KEY_LAST_INSTALLED_TAG, cleanTag)
+            .putString(KEY_LAST_INSTALLED_BIN_VERSION, cleanBinVer)
+            .putLong(KEY_LAST_INSTALLED_FILE_SIZE, installedFileSize)
             .putLong(KEY_LAST_UPDATED_AT, System.currentTimeMillis())
             .commit()
+
+        if (!ytdlpCommitted || !updaterCommitted) {
+            diagnostics.log("Updater", "WARN", "Failed to synchronously commit yt-dlp version metadata")
+        }
+    }
+
+    private fun readVersionFromArchive(file: File): String? {
+        return runCatching {
+            ZipFile(file).use { zip ->
+                val entry = zip.getEntry("yt_dlp/version.py") ?: return@use null
+                val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                parseYtDlpVersion(text)
+            }
+        }.getOrNull()
     }
 
     private fun computeSha256(file: File): String {
@@ -835,6 +905,7 @@ class YtDlpManager @Inject constructor(
         const val UPDATER_PREFS_NAME = "vido_updater_prefs"
         const val KEY_LAST_INSTALLED_TAG = "lastInstalledTag"
         const val KEY_LAST_INSTALLED_BIN_VERSION = "lastInstalledBinaryVersion"
+        const val KEY_LAST_INSTALLED_FILE_SIZE = "lastInstalledFileSize"
         const val KEY_LAST_UPDATED_AT = "lastUpdatedAtMillis"
 
         internal const val METADATA_CACHE_TTL_MS = 60_000L
@@ -906,9 +977,49 @@ class YtDlpManager @Inject constructor(
 
         internal fun normalizeVersion(raw: String): String {
             return raw.trim()
+                .removePrefix("yt-dlp ")
+                .removePrefix("stable@")
+                .removePrefix("nightly@")
+                .removePrefix("master@")
                 .removePrefix("v")
                 .removePrefix("V")
                 .trim()
+        }
+
+        internal fun extractCliVersion(rawOutput: String?): String? {
+            if (rawOutput.isNullOrBlank()) return null
+            val lines = rawOutput.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            if (lines.isEmpty()) return null
+            return lines.lastOrNull { line ->
+                val norm = normalizeVersion(line)
+                parseNumericVersionParts(norm) != null
+            }?.let { normalizeVersion(it) }
+                ?: lines.lastOrNull { line ->
+                    !line.startsWith("WARNING:", ignoreCase = true) &&
+                        !line.startsWith("ERROR:", ignoreCase = true) &&
+                        !line.startsWith("[debug]", ignoreCase = true)
+                }?.let { normalizeVersion(it) }
+                ?: lines.lastOrNull()?.let { normalizeVersion(it) }
+        }
+
+        internal fun versionsEqual(aRaw: String, bRaw: String): Boolean {
+            val a = normalizeVersion(aRaw)
+            val b = normalizeVersion(bRaw)
+            if (a.isEmpty() || b.isEmpty()) return false
+            if (a.equals(b, ignoreCase = true)) return true
+            val aParts = parseNumericVersionParts(a)
+            val bParts = parseNumericVersionParts(b)
+            if (aParts != null && bParts != null) {
+                val maxLen = maxOf(aParts.size, bParts.size)
+                for (i in 0 until maxLen) {
+                    if (aParts.getOrElse(i) { 0L } != bParts.getOrElse(i) { 0L }) return false
+                }
+                return true
+            }
+            return false
         }
 
         internal fun parseYtDlpVersion(versionPy: String): String? {
@@ -921,7 +1032,7 @@ class YtDlpManager @Inject constructor(
             val current = normalizeVersion(currentRaw)
             if (latest.isEmpty()) return false
             if (current.isEmpty() || current.equals("unknown", ignoreCase = true)) return true
-            if (latest == current) return false
+            if (versionsEqual(latest, current)) return false
 
             val latestParts = parseNumericVersionParts(latest)
             val currentParts = parseNumericVersionParts(current)
