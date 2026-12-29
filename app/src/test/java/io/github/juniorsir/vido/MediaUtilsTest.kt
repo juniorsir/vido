@@ -6,6 +6,7 @@ import io.github.juniorsir.vido.core.model.MediaMetadata
 import io.github.juniorsir.vido.core.util.FormatCurator
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.core.util.ProgressParser
+import io.github.juniorsir.vido.core.util.StreamProgressAccumulator
 import io.github.juniorsir.vido.core.util.YtDlpMetadataParser
 import io.github.juniorsir.vido.engine.FFmpegManager
 import io.github.juniorsir.vido.engine.YtDlpManager
@@ -490,5 +491,93 @@ class MediaUtilsTest {
         """.trimIndent()
         assertEquals("2025.11.12", YtDlpManager.parseYtDlpVersion(versionPy))
         assertNull(YtDlpManager.parseYtDlpVersion("CHANNEL = 'stable'"))
+    }
+
+    @Test
+    fun `parses optional filename stream key including pipe characters`() {
+        val line = "VIDO_PROG|1000|2000|NA|500.0|2.0|downloading|/tmp/my|clip.f137.mp4"
+        val parsed = ProgressParser.parseLine(line)
+        assertNotNull(parsed)
+        assertEquals("/tmp/my|clip.f137.mp4", parsed!!.streamKey)
+        assertEquals(50f, parsed.percentage, 0.1f)
+    }
+
+    @Test
+    fun `stream progress accumulator sums video and audio sizes instead of resetting to audio only`() {
+        val acc = StreamProgressAccumulator(initialEstimatedTotal = null)
+
+        val videoMid = acc.aggregate(
+            ProgressParser.parseLine("VIDO_PROG|50000000|100000000|NA|10000000|5|downloading|/tmp/clip.f137.mp4")!!
+        )
+        assertEquals(50_000_000L, videoMid.downloadedBytes)
+        assertEquals(100_000_000L, videoMid.totalBytes)
+        assertEquals(50f, videoMid.percentage, 0.1f)
+
+        val videoDone = acc.aggregate(
+            ProgressParser.parseLine("VIDO_PROG|100000000|100000000|NA|0|0|finished|/tmp/clip.f137.mp4")!!
+        )
+        assertEquals(100_000_000L, videoDone.downloadedBytes)
+        assertEquals(100_000_000L, videoDone.totalBytes)
+
+        val audioMid = acc.aggregate(
+            ProgressParser.parseLine("VIDO_PROG|1000000|3000000|NA|500000|4|downloading|/tmp/clip.f251.webm")!!
+        )
+        assertEquals(101_000_000L, audioMid.downloadedBytes)
+        assertEquals(103_000_000L, audioMid.totalBytes)
+        assertTrue(audioMid.percentage in 97f..99f)
+
+        // Retrying or re-emitting the same audio filename must not double count.
+        val audioDone = acc.aggregate(
+            ProgressParser.parseLine("VIDO_PROG|3000000|3000000|NA|0|0|finished|/tmp/clip.f251.webm")!!
+        )
+        assertEquals(103_000_000L, audioDone.downloadedBytes)
+        assertEquals(103_000_000L, audioDone.totalBytes)
+        assertEquals(100f, audioDone.percentage, 0.1f)
+
+        // Merging must preserve combined bytes instead of resetting to 0 / null.
+        val merging = acc.aggregate(ProgressParser.parseLine("[Merger] Merging formats into \"clip.mp4\"")!!)
+        assertEquals("merging", merging.stageHint)
+        assertEquals(103_000_000L, merging.downloadedBytes)
+        assertEquals(103_000_000L, merging.totalBytes)
+    }
+
+    @Test
+    fun `stream progress accumulator handles anonymous sequential streams without filename`() {
+        val acc = StreamProgressAccumulator(initialEstimatedTotal = 24_000_000L)
+
+        val v = acc.aggregate(ProgressParser.parseLine("VIDO_PROG|20000000|20000000|NA|0|0|finished")!!)
+        assertEquals(20_000_000L, v.downloadedBytes)
+        assertEquals(24_000_000L, v.totalBytes)
+
+        val a = acc.aggregate(ProgressParser.parseLine("VIDO_PROG|2000000|4000000|NA|1000000|2|downloading")!!)
+        assertEquals(22_000_000L, a.downloadedBytes)
+        assertEquals(24_000_000L, a.totalBytes)
+    }
+
+    @Test
+    fun `format curator never shows audio-only size for video with unknown size and estimates from bitrate`() {
+        val videoUnknownNoBitrate = FormatOption(
+            formatId = "v1", ext = "mp4", resolution = "1920x1080", width = 1920, height = 1080,
+            fps = 30.0, vcodec = "avc1", acodec = null, abrKbps = null, vbrKbps = null,
+            tbrKbps = null, fileSizeBytes = null, formatNote = "1080p", language = null,
+            hasVideo = true, hasAudio = false, dynamicRange = "SDR", protocol = "m3u8"
+        )
+        val audioKnown = FormatOption(
+            formatId = "a1", ext = "m4a", resolution = "audio only", width = null, height = null,
+            fps = null, vcodec = null, acodec = "mp4a", abrKbps = 128.0, vbrKbps = null,
+            tbrKbps = 128.0, fileSizeBytes = 2_000_000L, formatNote = "medium", language = null,
+            hasVideo = false, hasAudio = true, dynamicRange = null, protocol = "https"
+        )
+
+        // Missing video size with no bitrate must return null, NOT 2 MB (audio only).
+        assertNull(FormatCurator.estimateTotalBytes(videoUnknownNoBitrate, audioKnown, durationSeconds = 120L))
+
+        // Audio-only selection returns audio size.
+        assertEquals(2_000_000L, FormatCurator.estimateTotalBytes(null, audioKnown, durationSeconds = 120L))
+
+        // Video with missing filesize but known bitrate estimates video + audio accurately.
+        val videoWithBitrate = videoUnknownNoBitrate.copy(vbrKbps = 2000.0)
+        // 2000 kbps * 120s / 8 = 30,000,000 bytes + 2,000,000 bytes audio = 32,000,000 bytes.
+        assertEquals(32_000_000L, FormatCurator.estimateTotalBytes(videoWithBitrate, audioKnown, durationSeconds = 120L))
     }
 }

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.4.0)'
+        description: 'Release tag (e.g. v1.4.1)'
         required: true
-        default: 'v1.4.0'
+        default: 'v1.4.1'
 
 permissions:
   contents: write
@@ -172,11 +172,10 @@ jobs:
           - **Signing:** Existing Release Upload Key (\`upload\`) — verified via \`apksigner\`/\`keytool\`
 
           ### Highlights
-          - Wired **Vido Control** Remote Config (\`vido-api.onrender.com/api/v1/config\`) with ETag/\`304\` caching for updates, announcements, sponsors & socials
-          - Added \`SponsorCarousel\`, \`SponsorDetailsSheet\`, \`HomeSocialsBar\`, and \`RemoteConfigComponents\`
-          - Unified update UX (\`UnifiedUpdateDialog\`, \`UpdateCoordinator\`, \`AppUpdateForegroundService\`, \`ApkInstallValidator\`)
-          - Refreshed notification icons and download result notifications (\`DownloadResultNotificationHelper\`)
-          - Strict signing reuse verified via \`apksigner\`/\`keytool\` (never generates a new key)
+          - Accurate combined download progress with \`StreamProgressAccumulator\` (sums video + audio streams instead of resetting)
+          - Pipe-safe stream filename keys in \`ProgressParser\`
+          - Bitrate-based estimated file sizes when exact byte size is missing across curated formats, all-formats picker, and queued tasks
+          - Signed with the same permanent \`upload\` key (installs smoothly in-place over \`v1.4.0\`)
           EOF
 
       - name: Publish GitHub Release

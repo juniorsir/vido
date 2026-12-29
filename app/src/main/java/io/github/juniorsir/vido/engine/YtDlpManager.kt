@@ -582,9 +582,18 @@ class YtDlpManager @Inject constructor(
                 throw IllegalStateException(MediaUtils.redactLogLine(primaryErr))
             }
 
+            val sidecarExts = setOf("part", "ytdl", "jpg", "jpeg", "png", "webp", "srt", "vtt", "ass", "lrc", "json", "description", "temp")
             val produced = outputDir.listFiles()
-                ?.filter { it.isFile && it.name.startsWith(outputBaseName) && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-                ?.maxByOrNull { it.lastModified() }
+                ?.filter {
+                    it.isFile &&
+                        it.name.startsWith(outputBaseName) &&
+                        it.extension.lowercase() !in sidecarExts &&
+                        !it.name.contains(".temp.")
+                }
+                ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.length() })
+                ?: outputDir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith(outputBaseName) && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+                    ?.maxByOrNull { it.lastModified() }
                 ?: throw IllegalStateException("Download completed but output file was not found in workspace.")
 
             diagnostics.log("yt-dlp", "INFO", "Completed job=$processId output=${produced.name} (${produced.length()} bytes)")

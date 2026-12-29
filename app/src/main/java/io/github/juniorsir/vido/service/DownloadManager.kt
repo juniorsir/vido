@@ -6,6 +6,7 @@ import androidx.core.content.ContextCompat
 import io.github.juniorsir.vido.core.model.DownloadStatus
 import io.github.juniorsir.vido.core.model.MediaKind
 import io.github.juniorsir.vido.core.util.MediaUtils
+import io.github.juniorsir.vido.core.util.StreamProgressAccumulator
 import io.github.juniorsir.vido.data.local.DownloadTaskEntity
 import io.github.juniorsir.vido.data.local.PreferencesDataStore
 import io.github.juniorsir.vido.data.repository.DownloadRepository
@@ -234,6 +235,7 @@ class DownloadManager @Inject constructor(
         var attempt = 0
         var lastError: String? = null
         val progressMutex = Mutex()
+        val progressAccumulator = StreamProgressAccumulator(initialEstimatedTotal = task.totalBytes)
 
         while (attempt <= prefs.maxRetries) {
             if (pauseRequested.contains(task.id) || cancelRequested.contains(task.id)) {
@@ -256,17 +258,21 @@ class DownloadManager @Inject constructor(
                 preferStreamCopy = task.preferStreamCopy,
                 sponsorBlockCategories = task.sponsorBlockCategories,
                 preferences = prefs
-            ) { progress, _ ->
+            ) { rawProgress, _ ->
                 if (taskFinished.get() || pauseRequested.contains(task.id) || cancelRequested.contains(task.id)) {
                     return@executeDownload
                 }
+                val progress = progressAccumulator.aggregate(rawProgress)
                 val now = System.currentTimeMillis()
                 val stage = when (progress.stageHint) {
                     "merging" -> DownloadStatus.MERGING
                     "converting" -> DownloadStatus.CONVERTING
                     else -> DownloadStatus.DOWNLOADING
                 }
-                if (now - lastDbUpdate > 350L || stage != DownloadStatus.DOWNLOADING || progress.percentage >= 100f) {
+                val isStageBoundary = stage != DownloadStatus.DOWNLOADING ||
+                    rawProgress.stageHint == "finished" ||
+                    progress.percentage >= 100f
+                if (now - lastDbUpdate > 350L || isStageBoundary) {
                     lastDbUpdate = now
                     scope.launch {
                         progressMutex.withLock {

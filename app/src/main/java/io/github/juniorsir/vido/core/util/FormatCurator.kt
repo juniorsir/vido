@@ -31,7 +31,7 @@ object FormatCurator {
                 val isCombined = winner.hasAudio
                 val pairedAudio = if (isCombined) null else bestAudio
                 val mediaKind = if (isCombined) MediaKind.COMBINED else MediaKind.VIDEO_ONLY
-                val estimatedBytes = estimateTotalBytes(winner, pairedAudio)
+                val estimatedBytes = estimateTotalBytes(winner, pairedAudio, metadata.durationSeconds)
 
                 val detailParts = buildList {
                     add(defaultVideoContainer.uppercase())
@@ -77,7 +77,7 @@ object FormatCurator {
                     videoFormat = null,
                     audioFormat = bestAudio,
                     outputContainer = defaultAudioFormat.lowercase(),
-                    estimatedBytes = bestAudio.fileSizeBytes,
+                    estimatedBytes = estimateFormatBytes(bestAudio, metadata.durationSeconds),
                     isAudioOnly = true
                 )
             }
@@ -258,12 +258,38 @@ object FormatCurator {
         }
     }
 
-    private fun estimateTotalBytes(video: FormatOption, audio: FormatOption?): Long? {
-        val v = video.fileSizeBytes
-        val a = audio?.fileSizeBytes
+    fun estimateFormatBytes(format: FormatOption?, durationSeconds: Long?): Long? {
+        if (format == null) return null
+        format.fileSizeBytes?.takeIf { it > 0L }?.let { return it }
+        if (durationSeconds == null || durationSeconds <= 0L) return null
+        val kbps = when {
+            format.hasVideo && !format.hasAudio -> format.vbrKbps?.takeIf { it > 0.0 }
+                ?: format.tbrKbps?.takeIf { it > 0.0 }
+            !format.hasVideo && format.hasAudio -> format.abrKbps?.takeIf { it > 0.0 }
+                ?: format.tbrKbps?.takeIf { it > 0.0 }
+            else -> format.tbrKbps?.takeIf { it > 0.0 }
+                ?: run {
+                    val v = format.vbrKbps?.takeIf { it > 0.0 } ?: 0.0
+                    val a = format.abrKbps?.takeIf { it > 0.0 } ?: 0.0
+                    (v + a).takeIf { it > 0.0 }
+                }
+        } ?: return null
+        return ((kbps * 1000.0 / 8.0) * durationSeconds.toDouble()).toLong().takeIf { it > 0L }
+    }
+
+    fun estimateTotalBytes(
+        video: FormatOption?,
+        audio: FormatOption?,
+        durationSeconds: Long? = null
+    ): Long? {
+        val v = estimateFormatBytes(video, durationSeconds)
+        val a = estimateFormatBytes(audio, durationSeconds)
         return when {
+            video == null -> a
             v != null && a != null -> v + a
-            else -> v ?: a
+            v != null -> v
+            // Never report only the paired audio size as the total size of a video download.
+            else -> null
         }
     }
 

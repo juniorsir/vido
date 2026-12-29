@@ -21,6 +21,7 @@ import io.github.juniorsir.vido.core.model.StorageMode
 import io.github.juniorsir.vido.core.model.StreamPlaybackRequest
 import io.github.juniorsir.vido.core.model.ThemeMode
 import io.github.juniorsir.vido.core.model.UpdateCheckResult
+import io.github.juniorsir.vido.core.util.FormatCurator
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.data.local.DownloadTaskEntity
 import io.github.juniorsir.vido.data.local.PreferencesDataStore
@@ -1172,13 +1173,9 @@ class VidoMainViewModel @Inject constructor(
         }
 
         val estimatedBytes = when (mediaKind) {
-            MediaKind.COMBINED -> videoFormat?.fileSizeBytes
-            MediaKind.VIDEO_ONLY -> {
-                val vs = videoFormat?.fileSizeBytes
-                val aus = audioFormat?.fileSizeBytes
-                if (vs != null && aus != null) vs + aus else vs ?: aus
-            }
-            MediaKind.AUDIO_ONLY -> audioFormat?.fileSizeBytes
+            MediaKind.COMBINED -> FormatCurator.estimateFormatBytes(videoFormat, metadata.durationSeconds)
+            MediaKind.VIDEO_ONLY -> FormatCurator.estimateTotalBytes(videoFormat, audioFormat, metadata.durationSeconds)
+            MediaKind.AUDIO_ONLY -> FormatCurator.estimateFormatBytes(audioFormat, metadata.durationSeconds)
             MediaKind.PLAYLIST_ITEM -> null
         }
 

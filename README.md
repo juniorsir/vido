@@ -8,7 +8,7 @@ No root access, Termux, external Python/FFmpeg installations, or remote download
 
 - **Latest Release:** [GitHub Releases](https://github.com/juniorsir/vido/releases/latest)
 - **Package ID:** `io.github.juniorsir.vido`
-- **Current Version:** `v1.4.0` (`versionCode = 6`)
+- **Current Version:** `v1.4.1` (`versionCode = 7`)
 - **Supported ABIs:** `arm64-v8a`, `x86_64`
 
 Vido uses **Vido Control** (`https://vido-api.onrender.com/api/v1/config`, ETag-cached) for cached release metadata, announcements, sponsors, and community social links, while keeping all media URLs, downloads, and cookies 100% on-device. When a new release is available, the app downloads the APK, verifies its SHA-256 checksum and compatibility (`ApkInstallValidator`), and opens the Android installer cleanly.

@@ -191,14 +191,15 @@ data class StructuredProgressUpdate(
     val totalBytes: Long?,
     val speedBytesPerSec: Long,
     val etaSeconds: Long?,
-    val stageHint: String? = null
+    val stageHint: String? = null,
+    val streamKey: String? = null
 )
 
 object ProgressParser {
     // Format emitted by yt-dlp via:
-    // --progress-template "VIDO_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s"
+    // --progress-template "VIDO_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s|%(progress.filename)s"
     const val TEMPLATE =
-        "VIDO_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s"
+        "VIDO_PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(progress.status)s|%(progress.filename)s"
 
     private val fallbackPercentRegex = Regex("""\[download]\s+(\d+(?:\.\d+)?)%""")
     private val ffmpegTimeRegex = Regex("""time=(\d{2}):(\d{2}):(\d{2}\.\d+)""")
@@ -211,10 +212,16 @@ object ProgressParser {
                 val downloaded = parseLongSafe(parts[1]) ?: 0L
                 val totalExact = parseLongSafe(parts[2])
                 val totalEstimate = parseLongSafe(parts[3])
-                val total = totalExact ?: totalEstimate
+                val total = totalExact?.takeIf { it > 0L } ?: totalEstimate?.takeIf { it > 0L }
                 val speed = parseDoubleSafe(parts[4])?.toLong() ?: 0L
                 val eta = parseDoubleSafe(parts[5])?.toLong()
                 val status = parts[6].lowercase(Locale.ROOT)
+                val streamKey = if (parts.size >= 8) {
+                    parts.drop(7).joinToString("|").trim()
+                        .takeIf { it.isNotBlank() && it != "NA" && it != "None" }
+                } else {
+                    null
+                }
                 val pct = when {
                     status == "finished" -> 100f
                     total != null && total > 0 -> ((downloaded.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
@@ -226,7 +233,8 @@ object ProgressParser {
                     totalBytes = total,
                     speedBytesPerSec = speed,
                     etaSeconds = eta,
-                    stageHint = status
+                    stageHint = status,
+                    streamKey = streamKey
                 )
             }
         }
@@ -265,6 +273,108 @@ object ProgressParser {
     private fun parseDoubleSafe(raw: String): Double? {
         if (raw.isBlank() || raw == "NA" || raw == "None") return null
         return raw.toDoubleOrNull()
+    }
+}
+
+/**
+ * Aggregates sequential yt-dlp stream progress updates (e.g. separate video + audio tracks)
+ * so UI and notification counters always show the combined downloaded and total bytes instead of
+ * resetting to only the audio track size after the video track completes.
+ */
+class StreamProgressAccumulator(
+    initialEstimatedTotal: Long? = null
+) {
+    private data class StreamEntry(
+        var downloadedBytes: Long = 0L,
+        var totalBytes: Long? = null,
+        var finished: Boolean = false
+    ) {
+        fun effectiveTotal(): Long = maxOf(totalBytes ?: 0L, downloadedBytes)
+    }
+
+    private val lock = Any()
+    private val streams = LinkedHashMap<String, StreamEntry>()
+    private val initialTotal = initialEstimatedTotal?.takeIf { it > 0L }
+    private var anonymousIndex = 0
+    private var currentAnonymousKey: String? = null
+    private var lastAggregatedDownloaded = 0L
+    private var lastAggregatedTotal: Long? = initialTotal
+    private var lastPercent = 0f
+
+    fun aggregate(update: StructuredProgressUpdate): StructuredProgressUpdate = synchronized(lock) {
+        if (update.stageHint == "merging" || update.stageHint == "converting") {
+            val preservedTotal = lastAggregatedDownloaded.takeIf { it > 0L } ?: lastAggregatedTotal
+            return@synchronized update.copy(
+                percentage = 100f,
+                downloadedBytes = lastAggregatedDownloaded,
+                totalBytes = preservedTotal
+            )
+        }
+
+        // Fallback percent-only lines have no byte counts; preserve accumulated bytes.
+        if (update.downloadedBytes <= 0L && update.totalBytes == null) {
+            val pct = if (streams.size <= 1) update.percentage else maxOf(lastPercent, update.percentage)
+            lastPercent = pct
+            return@synchronized update.copy(
+                percentage = pct,
+                downloadedBytes = lastAggregatedDownloaded,
+                totalBytes = lastAggregatedTotal
+            )
+        }
+
+        val key = resolveStreamKey(update)
+        val entry = streams.getOrPut(key) { StreamEntry() }
+        val reportedTotal = update.totalBytes?.takeIf { it > 0L }
+        entry.downloadedBytes = maxOf(entry.downloadedBytes, update.downloadedBytes)
+        if (reportedTotal != null) {
+            entry.totalBytes = maxOf(entry.totalBytes ?: 0L, reportedTotal)
+        }
+        if (update.stageHint == "finished") {
+            entry.finished = true
+            entry.totalBytes = maxOf(entry.totalBytes ?: 0L, entry.downloadedBytes).takeIf { it > 0L }
+            if (entry.totalBytes != null && entry.downloadedBytes < entry.totalBytes!!) {
+                entry.downloadedBytes = entry.totalBytes!!
+            }
+        }
+
+        val sumDownloaded = streams.values.sumOf { it.downloadedBytes }
+        val sumEffectiveTotal = streams.values.sumOf { it.effectiveTotal() }
+        val total = maxOf(sumEffectiveTotal, initialTotal ?: 0L).takeIf { it > 0L }
+        val pct = if (total != null && total > 0L) {
+            ((sumDownloaded.toDouble() / total.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
+        } else {
+            update.percentage
+        }
+
+        lastAggregatedDownloaded = sumDownloaded
+        lastAggregatedTotal = total
+        lastPercent = pct
+
+        update.copy(
+            percentage = pct,
+            downloadedBytes = sumDownloaded,
+            totalBytes = total
+        )
+    }
+
+    private fun resolveStreamKey(update: StructuredProgressUpdate): String {
+        val explicit = update.streamKey?.takeIf { it.isNotBlank() }
+        if (explicit != null) {
+            return explicit
+        }
+        val currentKey = currentAnonymousKey
+        val current = currentKey?.let { streams[it] }
+        val shouldAdvance = current == null ||
+            (current.finished && update.stageHint != "finished") ||
+            (update.downloadedBytes < current.downloadedBytes / 2L &&
+                update.totalBytes != null &&
+                update.totalBytes != current.totalBytes)
+        if (shouldAdvance) {
+            val nextKey = "stream_${anonymousIndex++}"
+            currentAnonymousKey = nextKey
+            return nextKey
+        }
+        return currentKey
     }
 }
 
@@ -351,8 +461,8 @@ object YtDlpMetadataParser {
             val hasAudio = (!acodec.isNullOrBlank() && acodec != "none") || (obj["abr"]?.jsonPrimitive?.doubleOrNull ?: 0.0) > 0.0
             if (!hasVideo && !hasAudio) return@mapNotNull null
 
-            val fileSize = obj["filesize"]?.jsonPrimitive?.longOrNull
-                ?: obj["filesize_approx"]?.jsonPrimitive?.longOrNull
+            val fileSize = obj["filesize"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
+                ?: obj["filesize_approx"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0L }
 
             val streamUrl = obj["url"]?.jsonPrimitive?.contentOrNull
                 ?.takeIf { MediaUtils.isValidHttpUrl(it) }

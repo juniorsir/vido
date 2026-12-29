@@ -63,6 +63,7 @@ import io.github.juniorsir.vido.core.model.FormatOption
 import io.github.juniorsir.vido.core.model.MediaKind
 import io.github.juniorsir.vido.core.model.MediaMetadata
 import io.github.juniorsir.vido.core.model.SponsorBlockCategory
+import io.github.juniorsir.vido.core.util.FormatCurator
 import io.github.juniorsir.vido.core.util.MediaUtils
 import io.github.juniorsir.vido.ui.components.MonoBadge
 import io.github.juniorsir.vido.ui.theme.VidoMotion
@@ -182,15 +183,11 @@ fun AllFormatsScreen(
         }.distinct().ifEmpty { listOf("m4a", "mp3") }
     }
 
-    val estimatedBytes = remember(selectedTab, selectedVideo, selectedCombined, selectedAudio) {
+    val estimatedBytes = remember(selectedTab, selectedVideo, selectedCombined, selectedAudio, metadata.durationSeconds) {
         when (selectedTab) {
-            0 -> {
-                val v = selectedVideo?.fileSizeBytes
-                val a = selectedAudio?.fileSizeBytes
-                if (v != null && a != null) v + a else v ?: a
-            }
-            1 -> selectedCombined?.fileSizeBytes
-            else -> selectedAudio?.fileSizeBytes
+            0 -> FormatCurator.estimateTotalBytes(selectedVideo, selectedAudio, metadata.durationSeconds)
+            1 -> FormatCurator.estimateFormatBytes(selectedCombined, metadata.durationSeconds)
+            else -> FormatCurator.estimateFormatBytes(selectedAudio, metadata.durationSeconds)
         }
     }
 
