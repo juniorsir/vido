@@ -7,6 +7,7 @@ No root access, Termux, external Python/FFmpeg installations, or remote download
 ## Download & Automatic Updates
 
 - **Latest Release:** [GitHub Releases](https://github.com/juniorsir/vido/releases/latest)
+- **PhonePe Indus Appstore:** Vido v1.4.1 submitted and in review (auto-publish on) — store link will be added here once it goes live.
 - **Package ID:** `io.github.juniorsir.vido`
 - **Current Version:** `v1.4.1` (`versionCode = 7`)
 - **Supported ABIs:** `arm64-v8a`, `x86_64`
